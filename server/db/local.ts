@@ -10,6 +10,7 @@ import type {
   InvoiceItemBatchAllocation,
   Product,
   ProductBatch,
+  ProductUnit,
   ReturnRecord,
   UpdateBatchInput,
   UpdateProductInput,
@@ -40,6 +41,7 @@ interface LocalDbState {
   nextId: number;
   users?: StoredUser[];
   products: StoredProduct[];
+  units?: ProductUnit[];
   batches: ProductBatch[];
   invoices: Invoice[];
 }
@@ -51,6 +53,7 @@ export class LocalJsonRepository implements DbRepository {
     nextId: 1,
     users: [],
     products: [],
+    units: [],
     batches: [],
     invoices: [],
   };
@@ -112,7 +115,8 @@ export class LocalJsonRepository implements DbRepository {
 
   private toProduct(p: StoredProduct): Product {
     const batches = this.state.batches.filter((b) => b.productId === p.id);
-    return buildProductSummary(p, batches);
+    const units = (this.state.units || []).filter((u) => u.productId === p.id);
+    return buildProductSummary(p, batches, units);
   }
 
   async listProducts(search?: string): Promise<Product[]> {
@@ -130,8 +134,14 @@ export class LocalJsonRepository implements DbRepository {
 
   async getProductByBarcode(barcode: string): Promise<Product | null> {
     const trimmed = barcode.trim();
-    const p = this.state.products.find((x) => x.barcode === trimmed);
-    return p ? this.toProduct(p) : null;
+    const direct = this.state.products.find((x) => x.barcode === trimmed);
+    if (direct) return this.toProduct(direct);
+    const unitMatch = (this.state.units || []).find((u) => u.barcode && u.barcode === trimmed);
+    if (unitMatch) {
+      const prod = this.state.products.find((x) => x.id === unitMatch.productId);
+      return prod ? this.toProduct(prod) : null;
+    }
+    return null;
   }
 
   async createProduct(input: CreateProductInput): Promise<Product> {
@@ -152,6 +162,23 @@ export class LocalJsonRepository implements DbRepository {
       updatedAt: now,
     };
     this.state.products.push(prod);
+
+    if (input.units && input.units.length > 0) {
+      if (!this.state.units) this.state.units = [];
+      for (const u of input.units) {
+        const unitName = String(u.unitName || '').trim();
+        const conversionQty = Math.floor(Number(u.conversionQty || 0));
+        if (!unitName || conversionQty <= 1) continue;
+        this.state.units.push({
+          id: this.allocId(),
+          productId: prod.id,
+          unitName,
+          conversionQty,
+          sellPrice: Number(u.sellPrice || 0),
+          barcode: String(u.barcode || '').trim(),
+        });
+      }
+    }
 
     if (input.initialQty > 0) {
       const importDate = input.importDate || formatDateISO();
@@ -187,6 +214,22 @@ export class LocalJsonRepository implements DbRepository {
     if (input.unit !== undefined) prod.unit = input.unit.trim() || 'Cái';
     if (input.sellPrice !== undefined) prod.sellPrice = input.sellPrice;
     if (input.lowStockThreshold !== undefined) prod.lowStockThreshold = input.lowStockThreshold;
+    if (input.units !== undefined) {
+      this.state.units = (this.state.units || []).filter((u) => u.productId !== id);
+      for (const u of input.units) {
+        const unitName = String(u.unitName || '').trim();
+        const conversionQty = Math.floor(Number(u.conversionQty || 0));
+        if (!unitName || conversionQty <= 1) continue;
+        this.state.units.push({
+          id: this.allocId(),
+          productId: id,
+          unitName,
+          conversionQty,
+          sellPrice: Number(u.sellPrice || 0),
+          barcode: String(u.barcode || '').trim(),
+        });
+      }
+    }
     prod.updatedAt = new Date().toISOString();
 
     this.save();
@@ -195,6 +238,7 @@ export class LocalJsonRepository implements DbRepository {
 
   async deleteProduct(id: number): Promise<void> {
     this.state.products = this.state.products.filter((p) => p.id !== id);
+    this.state.units = (this.state.units || []).filter((u) => u.productId !== id);
     this.state.batches = this.state.batches.filter((b) => b.productId !== id);
     this.save();
   }
@@ -285,21 +329,44 @@ export class LocalJsonRepository implements DbRepository {
       throw new Error('Giỏ hàng đang trống');
     }
 
-    const merged = new Map<number, number>();
+    const mergedLines = new Map<string, { productId: number; unitId: number | null; qty: number }>();
     for (const item of input.items) {
       if (item.qty <= 0) throw new Error('Số lượng bán phải lớn hơn 0');
-      merged.set(item.productId, (merged.get(item.productId) || 0) + Math.floor(item.qty));
+      const unitId = item.unitId ? Number(item.unitId) : null;
+      const key = `${item.productId}:${unitId ?? 'base'}`;
+      const existing = mergedLines.get(key);
+      if (existing) existing.qty += Math.floor(item.qty);
+      else mergedLines.set(key, { productId: item.productId, unitId, qty: Math.floor(item.qty) });
     }
 
-    // Validate all stock before mutating
-    for (const [productId, qty] of merged.entries()) {
-      const prod = this.state.products.find((p) => p.id === productId);
-      if (!prod) throw new Error(`Không tìm thấy sản phẩm #${productId}`);
+    // Validate total base-unit stock across all lines per product before mutating
+    const neededByProduct = new Map<number, number>();
+    for (const line of mergedLines.values()) {
+      const prod = this.state.products.find((p) => p.id === line.productId);
+      if (!prod) throw new Error(`Không tìm thấy sản phẩm #${line.productId}`);
+      let conv = 1;
+      if (line.unitId !== null) {
+        const u = (this.state.units || []).find(
+          (x) => x.id === line.unitId && x.productId === line.productId,
+        );
+        if (!u) throw new Error(`Không tìm thấy đơn vị bán của "${prod.name}"`);
+        conv = u.conversionQty;
+      }
+      neededByProduct.set(
+        line.productId,
+        (neededByProduct.get(line.productId) || 0) + line.qty * conv,
+      );
+    }
+
+    for (const [productId, baseNeeded] of neededByProduct.entries()) {
+      const prod = this.state.products.find((p) => p.id === productId)!;
       const avail = this.state.batches
         .filter((b) => b.productId === productId && b.remainingQty > 0)
         .reduce((s, b) => s + b.remainingQty, 0);
-      if (avail < qty) {
-        throw new Error(`Sản phẩm "${prod.name}" không đủ tồn kho (còn ${avail}, cần ${qty})`);
+      if (avail < baseNeeded) {
+        throw new Error(
+          `Sản phẩm "${prod.name}" không đủ tồn kho (còn ${avail} ${prod.unit}, cần ${baseNeeded} ${prod.unit})`,
+        );
       }
     }
 
@@ -307,8 +374,18 @@ export class LocalJsonRepository implements DbRepository {
     let totalCost = 0;
     const invoiceItems: InvoiceItem[] = [];
 
-    for (const [productId, qty] of merged.entries()) {
+    for (const line of mergedLines.values()) {
+      const { productId, unitId, qty } = line;
       const prod = this.state.products.find((p) => p.id === productId)!;
+      const chosenUnit =
+        unitId !== null
+          ? (this.state.units || []).find((u) => u.id === unitId && u.productId === productId)
+          : undefined;
+      const unitLabel = chosenUnit ? chosenUnit.unitName : prod.unit;
+      const conversionQty = chosenUnit ? chosenUnit.conversionQty : 1;
+      const unitPrice = chosenUnit ? chosenUnit.sellPrice : prod.sellPrice;
+      const lineBarcode = chosenUnit?.barcode ? chosenUnit.barcode : prod.barcode;
+
       const fifoBatches = this.state.batches
         .filter((b) => b.productId === productId && b.remainingQty > 0)
         .sort((a, b) => {
@@ -316,7 +393,7 @@ export class LocalJsonRepository implements DbRepository {
           return a.id - b.id;
         });
 
-      let left = qty;
+      let left = qty * conversionQty;
       let itemCost = 0;
       const allocations: InvoiceItemBatchAllocation[] = [];
 
@@ -337,19 +414,20 @@ export class LocalJsonRepository implements DbRepository {
         left -= take;
       }
 
-      const lineTotal = prod.sellPrice * qty;
+      const lineTotal = unitPrice * qty;
       subtotal += lineTotal;
       totalCost += itemCost;
 
       invoiceItems.push({
         id: this.allocId(),
         productId: prod.id,
-        barcode: prod.barcode,
+        barcode: lineBarcode,
         productName: prod.name,
-        unit: prod.unit,
+        unit: unitLabel,
+        conversionQty,
         qty,
         returnedQty: 0,
-        unitPrice: prod.sellPrice,
+        unitPrice,
         unitCostAvg: Math.round(itemCost / qty),
         lineTotal,
         allocations,
@@ -415,8 +493,9 @@ export class LocalJsonRepository implements DbRepository {
       if (qty <= 0) continue;
       const item = inv.items.find((i) => i.id === req.invoiceItemId)!;
 
-      // Restore batches in reverse order of allocation
-      let left = qty;
+      // Restore batches in reverse order of allocation (in base units)
+      const conv = Math.max(1, item.conversionQty || 1);
+      let left = qty * conv;
       const revAllocs = [...item.allocations].reverse();
       for (const alloc of revAllocs) {
         if (left <= 0) break;

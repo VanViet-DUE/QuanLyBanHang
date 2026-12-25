@@ -306,6 +306,11 @@ export function InvoicesPage({ invoices, onReturnCompleted, onNotify }: Invoices
                               <p className="font-semibold text-slate-900">{item.productName}</p>
                               <p className="text-xs text-slate-500">
                                 {formatVnd(item.unitPrice)} × {item.qty} {item.unit}
+                                {item.conversionQty > 1 && (
+                                  <span className="ml-1 text-slate-400">
+                                    (quy đổi {item.qty * item.conversionQty} đv lẻ)
+                                  </span>
+                                )}
                                 {item.returnedQty > 0 && (
                                   <span className="ml-2 text-rose-600 font-semibold">
                                     (Đã trả {item.returnedQty})

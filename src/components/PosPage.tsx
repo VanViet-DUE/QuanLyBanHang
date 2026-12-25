@@ -2,6 +2,7 @@ import {
   Banknote,
   Barcode,
   CheckCircle2,
+  Layers,
   Minus,
   Plus,
   Printer,
@@ -25,8 +26,20 @@ import {
 } from '../lib/format';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 
+interface SellUnitOption {
+  unitId: number | null;
+  unitName: string;
+  conversionQty: number;
+  sellPrice: number;
+}
+
 interface CartItem {
+  key: string;
   product: Product;
+  unitId: number | null;
+  unitName: string;
+  conversionQty: number;
+  unitPrice: number;
   qty: number;
 }
 
@@ -35,6 +48,22 @@ interface PosPageProps {
   onSaleCompleted: () => Promise<void>;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
   onQuickCreateProduct: (prefill: { barcode?: string; name?: string }) => void;
+}
+
+function getSellOptions(product: Product): SellUnitOption[] {
+  const base: SellUnitOption = {
+    unitId: null,
+    unitName: product.unit || 'Cái',
+    conversionQty: 1,
+    sellPrice: product.sellPrice,
+  };
+  const extras: SellUnitOption[] = (product.units || []).map((u) => ({
+    unitId: u.id,
+    unitName: u.unitName,
+    conversionQty: u.conversionQty,
+    sellPrice: u.sellPrice,
+  }));
+  return [base, ...extras];
 }
 
 export function PosPage({
@@ -55,6 +84,14 @@ export function PosPage({
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [completedInvoice, setCompletedInvoice] = useState<Invoice | null>(null);
+
+  // Unit & Quantity Picker modal (for multi-unit products or barcode scan selection)
+  const [unitPicker, setUnitPicker] = useState<{
+    product: Product;
+    selectedUnitId: number | null;
+    qty: number;
+  } | null>(null);
+
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const filteredProducts = useMemo(() => {
@@ -63,7 +100,8 @@ export function PosPage({
     return products.filter(
       (p) =>
         normalizeVietnamese(p.name).includes(q) ||
-        p.barcode.toLowerCase().includes(q),
+        p.barcode.toLowerCase().includes(q) ||
+        (p.units || []).some((u) => u.barcode && u.barcode.toLowerCase().includes(q)),
     );
   }, [products, search]);
 
@@ -85,17 +123,26 @@ export function PosPage({
 
   const showSuggestions = searchFocused && search.trim().length > 0;
 
-  const cartMap = useMemo(() => {
+  // Map productId -> total base units currently in cart
+  const usedBaseByProduct = useMemo(() => {
     const m = new Map<number, number>();
-    for (const item of cart) m.set(item.product.id, item.qty);
+    for (const item of cart) {
+      m.set(item.product.id, (m.get(item.product.id) || 0) + item.qty * item.conversionQty);
+    }
+    return m;
+  }, [cart]);
+
+  // Map productId -> total line items count in cart (for card badge)
+  const cartQtyBadgeByProduct = useMemo(() => {
+    const m = new Map<number, number>();
+    for (const item of cart) {
+      m.set(item.product.id, (m.get(item.product.id) || 0) + item.qty);
+    }
     return m;
   }, [cart]);
 
   const totalItemsCount = useMemo(() => cart.reduce((sum, i) => sum + i.qty, 0), [cart]);
-  const subtotal = useMemo(
-    () => cart.reduce((sum, i) => sum + i.product.sellPrice * i.qty, 0),
-    [cart],
-  );
+  const subtotal = useMemo(() => cart.reduce((sum, i) => sum + i.unitPrice * i.qty, 0), [cart]);
   const discountAmount = useMemo(
     () => Math.min(subtotal, parseCurrencyInput(discountRaw)),
     [discountRaw, subtotal],
@@ -104,48 +151,128 @@ export function PosPage({
   const cashReceived = parseCurrencyInput(cashReceivedRaw);
   const changeDue = cashReceived > 0 ? cashReceived - finalTotal : 0;
 
-  const addProductToCart = (product: Product) => {
+  const addUnitToCart = (product: Product, option: SellUnitOption, addQty = 1) => {
+    if (product.totalStock <= 0) {
+      onNotify(`"${product.name}" đã hết hàng trong kho`, 'error');
+      return false;
+    }
+
+    const usedBase = usedBaseByProduct.get(product.id) || 0;
+    const remainingBase = product.totalStock - usedBase;
+    const neededBase = addQty * option.conversionQty;
+
+    if (neededBase > remainingBase) {
+      const maxAdd = Math.floor(remainingBase / option.conversionQty);
+      if (maxAdd <= 0) {
+        onNotify(
+          `Không đủ tồn kho cho "${option.unitName}" (còn ${remainingBase} ${product.unit})`,
+          'info',
+        );
+        return false;
+      }
+      addQty = maxAdd;
+    }
+
+    const key = `${product.id}:${option.unitId ?? 'base'}`;
+    setCart((prev) => {
+      const existing = prev.find((i) => i.key === key);
+      if (existing) {
+        return prev.map((i) => (i.key === key ? { ...i, qty: i.qty + addQty } : i));
+      }
+      return [
+        ...prev,
+        {
+          key,
+          product,
+          unitId: option.unitId,
+          unitName: option.unitName,
+          conversionQty: option.conversionQty,
+          unitPrice: option.sellPrice,
+          qty: addQty,
+        },
+      ];
+    });
+    return true;
+  };
+
+  const handleSelectProduct = (product: Product, preferredUnitId: number | null = null) => {
     if (product.totalStock <= 0) {
       onNotify(`"${product.name}" đã hết hàng trong kho`, 'error');
       return;
     }
+    const options = getSellOptions(product);
+    if (options.length > 1) {
+      setUnitPicker({
+        product,
+        selectedUnitId: preferredUnitId,
+        qty: 1,
+      });
+      return;
+    }
+    const ok = addUnitToCart(product, options[0], 1);
+    if (ok) {
+      playScanBeep();
+    }
+  };
+
+  const updateCartQty = (key: string, nextQty: number) => {
     setCart((prev) => {
-      const existing = prev.find((item) => item.product.id === product.id);
-      if (existing) {
-        if (existing.qty >= product.totalStock) {
-          onNotify(`Đã đạt tối đa tồn kho (${product.totalStock} ${product.unit})`, 'info');
-          return prev;
-        }
-        return prev.map((item) =>
-          item.product.id === product.id ? { ...item, qty: item.qty + 1 } : item,
+      const target = prev.find((i) => i.key === key);
+      if (!target) return prev;
+      if (nextQty <= 0) return prev.filter((i) => i.key !== key);
+
+      // Compute base units used by OTHER lines of the same product
+      const otherBase = prev
+        .filter((i) => i.product.id === target.product.id && i.key !== key)
+        .reduce((s, i) => s + i.qty * i.conversionQty, 0);
+      const maxForLine = Math.floor((target.product.totalStock - otherBase) / target.conversionQty);
+
+      if (nextQty > maxForLine) {
+        onNotify(
+          `Chỉ còn đủ tồn tối đa ${maxForLine} ${target.unitName} (${target.product.totalStock} ${target.product.unit})`,
+          'info',
         );
       }
-      return [...prev, { product, qty: 1 }];
+      const clamped = Math.max(0, Math.min(nextQty, maxForLine));
+      if (clamped <= 0) return prev.filter((i) => i.key !== key);
+      return prev.map((i) => (i.key === key ? { ...i, qty: clamped } : i));
     });
   };
 
-  const updateCartQty = (productId: number, nextQty: number) => {
-    setCart((prev) => {
-      const found = prev.find((i) => i.product.id === productId);
-      if (!found) return prev;
-      if (nextQty <= 0) return prev.filter((i) => i.product.id !== productId);
-      const clamped = Math.min(nextQty, found.product.totalStock);
-      if (nextQty > found.product.totalStock) {
-        onNotify(`Chỉ còn ${found.product.totalStock} ${found.product.unit} trong kho`, 'info');
+  const findProductByExactBarcode = (
+    code: string,
+  ): { product: Product; unitId: number | null } | null => {
+    const q = code.trim().toLowerCase();
+    for (const p of products) {
+      if (p.barcode.toLowerCase() === q) return { product: p, unitId: null };
+      for (const u of p.units || []) {
+        if (u.barcode && u.barcode.toLowerCase() === q) {
+          return { product: p, unitId: u.id };
+        }
       }
-      return prev.map((i) => (i.product.id === productId ? { ...i, qty: clamped } : i));
-    });
+    }
+    return null;
   };
 
   const handleBarcodeLookup = (rawCode: string) => {
     const code = rawCode.trim();
     if (!code) return;
-    const match = products.find((p) => p.barcode.toLowerCase() === code.toLowerCase());
-    if (match) {
-      addProductToCart(match);
+    const found = findProductByExactBarcode(code);
+    if (found) {
       playScanBeep();
-      onNotify(`Đã thêm: ${match.name}`, 'success');
       setSearch('');
+      const options = getSellOptions(found.product);
+      if (options.length > 1) {
+        // Open unit & qty picker immediately when scanned
+        setUnitPicker({
+          product: found.product,
+          selectedUnitId: found.unitId,
+          qty: 1,
+        });
+      } else {
+        const ok = addUnitToCart(found.product, options[0], 1);
+        if (ok) onNotify(`Đã thêm: ${found.product.name}`, 'success');
+      }
     } else {
       onNotify(`Không tìm thấy mã "${code}". Chuyển sang thêm sản phẩm mới!`, 'info');
       onQuickCreateProduct({ barcode: code });
@@ -153,14 +280,13 @@ export function PosPage({
   };
 
   const handleSelectSuggestion = (product: Product) => {
-    addProductToCart(product);
-    if (product.totalStock > 0) {
-      playScanBeep();
-      onNotify(`Đã thêm: ${product.name}`, 'success');
-    }
     setSearch('');
     setHighlightedIdx(0);
-    searchInputRef.current?.focus();
+    handleSelectProduct(product, null);
+    if (!product.units || product.units.length === 0) {
+      if (product.totalStock > 0) onNotify(`Đã thêm: ${product.name}`, 'success');
+      searchInputRef.current?.focus();
+    }
   };
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -183,22 +309,36 @@ export function PosPage({
     const q = search.trim();
     if (!q) return;
 
-    // Exact barcode match first (for handheld USB/Bluetooth barcode scanners)
-    const exact = products.find((p) => p.barcode.toLowerCase() === q.toLowerCase());
+    const exact = findProductByExactBarcode(q);
     if (exact) {
-      handleSelectSuggestion(exact);
+      handleBarcodeLookup(q);
       return;
     }
 
-    // Select highlighted suggestion from autocomplete list
     if (suggestions.length > 0) {
       const target = suggestions[Math.min(highlightedIdx, suggestions.length - 1)];
       handleSelectSuggestion(target);
       return;
     }
 
-    // Not found -> notify
     onNotify(`Chưa có sản phẩm "${q}" trong kho`, 'info');
+  };
+
+  const handleConfirmUnitPicker = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!unitPicker) return;
+    const options = getSellOptions(unitPicker.product);
+    const chosen =
+      options.find((o) => o.unitId === unitPicker.selectedUnitId) || options[0];
+    const ok = addUnitToCart(unitPicker.product, chosen, Math.max(1, unitPicker.qty));
+    if (ok) {
+      playScanBeep();
+      onNotify(
+        `Đã thêm ${unitPicker.qty} ${chosen.unitName} ${unitPicker.product.name}`,
+        'success',
+      );
+      setUnitPicker(null);
+    }
   };
 
   const quickCashSuggestions = useMemo(() => {
@@ -219,7 +359,11 @@ export function PosPage({
     setSubmitting(true);
     try {
       const { invoice } = await api.createInvoice({
-        items: cart.map((c) => ({ productId: c.product.id, qty: c.qty })),
+        items: cart.map((c) => ({
+          productId: c.product.id,
+          unitId: c.unitId,
+          qty: c.qty,
+        })),
         discountAmount,
         paymentMethod,
         cashReceived: paymentMethod === 'cash' && cashReceived > 0 ? cashReceived : null,
@@ -282,23 +426,31 @@ export function PosPage({
             </p>
           </div>
         ) : (
-          cart.map(({ product, qty }) => (
+          cart.map((item) => (
             <div
-              key={product.id}
+              key={item.key}
               className="p-3 rounded-2xl bg-slate-50/90 border border-slate-200/70 space-y-2.5"
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-slate-900 leading-snug line-clamp-2">
-                    {product.name}
+                    {item.product.name}
                   </p>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {formatVnd(product.sellPrice)} / {product.unit}
-                  </p>
+                  <div className="flex items-center flex-wrap gap-1.5 mt-1">
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[11px] font-bold">
+                      {item.unitName}
+                      {item.conversionQty > 1
+                        ? ` (${item.conversionQty} ${item.product.unit})`
+                        : ''}
+                    </span>
+                    <span className="text-xs text-slate-500">
+                      {formatVnd(item.unitPrice)} / {item.unitName}
+                    </span>
+                  </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => updateCartQty(product.id, 0)}
+                  onClick={() => updateCartQty(item.key, 0)}
                   className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
                   aria-label="Xóa khỏi giỏ"
                 >
@@ -310,7 +462,7 @@ export function PosPage({
                 <div className="inline-flex items-center rounded-xl bg-white border border-slate-200 overflow-hidden">
                   <button
                     type="button"
-                    onClick={() => updateCartQty(product.id, qty - 1)}
+                    onClick={() => updateCartQty(item.key, item.qty - 1)}
                     className="w-9 h-9 flex items-center justify-center text-slate-700 hover:bg-slate-100 active:bg-slate-200 cursor-pointer"
                     aria-label="Giảm số lượng"
                   >
@@ -319,14 +471,13 @@ export function PosPage({
                   <input
                     type="number"
                     min={1}
-                    max={product.totalStock}
-                    value={qty}
-                    onChange={(e) => updateCartQty(product.id, Number(e.target.value) || 0)}
+                    value={item.qty}
+                    onChange={(e) => updateCartQty(item.key, Number(e.target.value) || 0)}
                     className="w-12 h-9 text-center text-sm font-bold text-slate-900 focus:outline-none bg-transparent"
                   />
                   <button
                     type="button"
-                    onClick={() => updateCartQty(product.id, qty + 1)}
+                    onClick={() => updateCartQty(item.key, item.qty + 1)}
                     className="w-9 h-9 flex items-center justify-center text-slate-700 hover:bg-slate-100 active:bg-slate-200 cursor-pointer"
                     aria-label="Tăng số lượng"
                   >
@@ -335,7 +486,7 @@ export function PosPage({
                 </div>
 
                 <p className="text-sm font-bold text-slate-900">
-                  {formatVnd(product.sellPrice * qty)}
+                  {formatVnd(item.unitPrice * item.qty)}
                 </p>
               </div>
             </div>
@@ -468,6 +619,19 @@ export function PosPage({
     </div>
   );
 
+  // Compute picker metrics when open
+  const pickerOptions = unitPicker ? getSellOptions(unitPicker.product) : [];
+  const pickerSelected = unitPicker
+    ? pickerOptions.find((o) => o.unitId === unitPicker.selectedUnitId) || pickerOptions[0]
+    : null;
+  const pickerRemainingBase = unitPicker
+    ? Math.max(0, unitPicker.product.totalStock - (usedBaseByProduct.get(unitPicker.product.id) || 0))
+    : 0;
+  const pickerMaxQty =
+    pickerSelected && pickerSelected.conversionQty > 0
+      ? Math.floor(pickerRemainingBase / pickerSelected.conversionQty)
+      : 0;
+
   return (
     <div className="flex flex-col lg:flex-row gap-5 h-full">
       {/* Left: Scan + Product Grid */}
@@ -520,6 +684,7 @@ export function PosPage({
                     {suggestions.map((item, idx) => {
                       const isOut = item.totalStock <= 0;
                       const isHighlighted = idx === highlightedIdx;
+                      const hasMulti = (item.units || []).length > 0;
                       return (
                         <button
                           key={item.id}
@@ -545,6 +710,11 @@ export function PosPage({
                               >
                                 {isOut ? 'Hết hàng' : `Còn ${item.totalStock} ${item.unit}`}
                               </span>
+                              {hasMulti && (
+                                <span className="ml-1.5 text-emerald-700 font-medium">
+                                  • Có {[item.unit, ...item.units.map((u) => u.unitName)].join('/')}
+                                </span>
+                              )}
                             </p>
                           </div>
                           <div className="flex items-center gap-2.5 shrink-0">
@@ -602,17 +772,18 @@ export function PosPage({
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3 pb-28 lg:pb-6">
             {filteredProducts.map((product) => {
-              const inCartQty = cartMap.get(product.id) || 0;
+              const inCartQty = cartQtyBadgeByProduct.get(product.id) || 0;
               const isOut = product.totalStock <= 0;
               const isLow = !isOut && product.totalStock <= product.lowStockThreshold;
+              const hasMultiUnits = (product.units || []).length > 0;
 
               return (
                 <button
                   key={product.id}
                   type="button"
                   disabled={isOut}
-                  onClick={() => addProductToCart(product)}
-                  className={`relative text-left p-4 rounded-2xl bg-white border transition active:scale-[0.98] flex flex-col justify-between min-h-[132px] cursor-pointer ${
+                  onClick={() => handleSelectProduct(product, null)}
+                  className={`relative text-left p-4 rounded-2xl bg-white border transition active:scale-[0.98] flex flex-col justify-between min-h-[140px] cursor-pointer ${
                     inCartQty > 0
                       ? 'border-emerald-500 ring-2 ring-emerald-500/15 shadow-sm'
                       : 'border-slate-200/80 hover:border-slate-300 hover:shadow-xs'
@@ -631,6 +802,12 @@ export function PosPage({
                     <p className="text-[11px] text-slate-400 font-mono mt-1 truncate">
                       {product.barcode}
                     </p>
+                    {hasMultiUnits && (
+                      <span className="inline-flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 text-[10px] font-semibold">
+                        <Layers className="w-3 h-3" />
+                        {[product.unit, ...product.units.map((u) => u.unitName)].join(' / ')}
+                      </span>
+                    )}
                   </div>
 
                   <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-end justify-between gap-1">
@@ -714,6 +891,151 @@ export function PosPage({
         </div>
       )}
 
+      {/* Quick Unit & Quantity Picker Modal (for Multi-Unit products) */}
+      {unitPicker && pickerSelected && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/65 backdrop-blur-xs p-0 sm:p-4">
+          <form
+            onSubmit={handleConfirmUnitPicker}
+            className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-900 truncate">
+                  {unitPicker.product.name}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Tồn có thể bán:{' '}
+                  <strong className="text-slate-700">
+                    {pickerRemainingBase} {unitPicker.product.unit}
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUnitPicker(null)}
+                className="w-9 h-9 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {/* Unit Options */}
+              <div className="space-y-2">
+                <p className="text-xs font-bold text-slate-500 uppercase">Chọn đơn vị bán</p>
+                <div className="grid grid-cols-1 gap-2">
+                  {pickerOptions.map((opt) => {
+                    const maxInOpt = Math.floor(pickerRemainingBase / opt.conversionQty);
+                    const disabled = maxInOpt <= 0;
+                    const isSelected = pickerSelected.unitId === opt.unitId;
+                    return (
+                      <button
+                        key={opt.unitId ?? 'base'}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() =>
+                          setUnitPicker((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  selectedUnitId: opt.unitId,
+                                  qty: Math.min(Math.max(1, prev.qty), Math.max(1, maxInOpt)),
+                                }
+                              : null,
+                          )
+                        }
+                        className={`p-3.5 rounded-2xl border text-left flex items-center justify-between gap-3 transition cursor-pointer ${
+                          isSelected
+                            ? 'border-emerald-600 bg-emerald-50/80 ring-2 ring-emerald-500/20'
+                            : 'border-slate-200 hover:bg-slate-50'
+                        } ${disabled ? 'opacity-45 cursor-not-allowed bg-slate-50' : ''}`}
+                      >
+                        <div>
+                          <p className="text-sm font-bold text-slate-900">
+                            {opt.unitName}
+                            {opt.conversionQty > 1 ? (
+                              <span className="ml-1.5 text-xs font-medium text-slate-500">
+                                (= {opt.conversionQty} {unitPicker.product.unit})
+                              </span>
+                            ) : (
+                              <span className="ml-1.5 text-xs font-medium text-slate-500">
+                                (Bán lẻ)
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {disabled
+                              ? 'Không đủ tồn cho đơn vị này'
+                              : `Còn đủ bán tối đa ${maxInOpt} ${opt.unitName}`}
+                          </p>
+                        </div>
+                        <span className="text-base font-bold text-emerald-700 shrink-0">
+                          {formatVnd(opt.sellPrice)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Quantity Stepper */}
+              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
+                <span className="text-sm font-semibold text-slate-700">
+                  Số lượng ({pickerSelected.unitName})
+                </span>
+                <div className="inline-flex items-center rounded-xl bg-white border border-slate-200 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setUnitPicker((prev) =>
+                        prev ? { ...prev, qty: Math.max(1, prev.qty - 1) } : null,
+                      )
+                    }
+                    className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <Minus className="w-4 h-4" />
+                  </button>
+                  <input
+                    type="number"
+                    min={1}
+                    max={Math.max(1, pickerMaxQty)}
+                    value={unitPicker.qty}
+                    onChange={(e) => {
+                      const v = Math.max(1, Math.min(pickerMaxQty || 1, Number(e.target.value) || 1));
+                      setUnitPicker((prev) => (prev ? { ...prev, qty: v } : null));
+                    }}
+                    className="w-14 h-10 text-center text-base font-bold text-slate-900 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setUnitPicker((prev) =>
+                        prev
+                          ? { ...prev, qty: Math.min(Math.max(1, pickerMaxQty), prev.qty + 1) }
+                          : null,
+                      )
+                    }
+                    className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Action */}
+              <button
+                type="submit"
+                disabled={pickerMaxQty <= 0}
+                className="w-full h-12 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md shadow-emerald-600/20 disabled:opacity-40 cursor-pointer"
+              >
+                Thêm {unitPicker.qty} {pickerSelected.unitName} vào đơn •{' '}
+                {formatVnd(pickerSelected.sellPrice * unitPicker.qty)}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Camera Barcode Scanner */}
       <BarcodeScannerModal
         open={scannerOpen}
@@ -746,7 +1068,9 @@ export function PosPage({
                   <div key={item.id} className="flex justify-between text-sm gap-2">
                     <span className="text-slate-700">
                       {item.productName}{' '}
-                      <span className="text-slate-400">× {item.qty}</span>
+                      <span className="text-slate-400">
+                        × {item.qty} {item.unit}
+                      </span>
                     </span>
                     <span className="font-semibold text-slate-900 shrink-0">
                       {formatVnd(item.lineTotal)}

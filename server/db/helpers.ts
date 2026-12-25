@@ -1,4 +1,4 @@
-import type { Product, ProductBatch } from '../../shared/types.js';
+import type { Product, ProductBatch, ProductUnit } from '../../shared/types.js';
 
 export function formatDateISO(date: Date = new Date()): string {
   const y = date.getFullYear();
@@ -45,11 +45,14 @@ export function buildProductSummary(
     updatedAt: string;
   },
   batches: ProductBatch[],
+  units: ProductUnit[] = [],
 ): Product {
   const sortedBatches = [...batches].sort((a, b) => {
     if (a.importDate !== b.importDate) return a.importDate.localeCompare(b.importDate);
     return a.id - b.id;
   });
+
+  const sortedUnits = [...units].sort((a, b) => a.conversionQty - b.conversionQty || a.id - b.id);
 
   const activeBatches = sortedBatches.filter((b) => b.remainingQty > 0);
   const totalStock = activeBatches.reduce((sum, b) => sum + b.remainingQty, 0);
@@ -75,6 +78,7 @@ export function buildProductSummary(
     minActiveImportPrice,
     maxActiveImportPrice,
     avgActiveImportPrice,
+    units: sortedUnits,
     batches: sortedBatches,
   };
 }

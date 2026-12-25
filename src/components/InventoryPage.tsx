@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import type { Product, ProductBatch } from '../../shared/types';
+import type { Product, ProductBatch, ProductUnitInput } from '../../shared/types';
 import { api } from '../lib/api';
 import {
   formatDateVi,
@@ -34,6 +34,13 @@ interface InventoryPageProps {
   onClearPrefillProduct: () => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+}
+
+interface UnitFormRow {
+  unitName: string;
+  conversionQty: string;
+  sellPrice: string;
+  barcode: string;
 }
 
 type StockFilter = 'all' | 'low' | 'out';
@@ -65,7 +72,7 @@ export function InventoryPage({
   const [newForm, setNewForm] = useState({
     barcode: '',
     name: '',
-    unit: 'Cái',
+    unit: 'Lon',
     sellPrice: '',
     initialQty: '10',
     importPrice: '',
@@ -74,9 +81,12 @@ export function InventoryPage({
     lowStockThreshold: '5',
     note: '',
   });
+  const [newUnits, setNewUnits] = useState<UnitFormRow[]>([]);
 
   // Add Batch Form
   const [batchForm, setBatchForm] = useState({
+    importUnitConversion: 1,
+    importUnitName: '',
     qty: '10',
     importPrice: '',
     importDate: todayISO(),
@@ -93,6 +103,7 @@ export function InventoryPage({
     sellPrice: '',
     lowStockThreshold: '5',
   });
+  const [editUnits, setEditUnits] = useState<UnitFormRow[]>([]);
 
   // Edit Batch Form
   const [editBatchForm, setEditBatchForm] = useState({
@@ -165,7 +176,7 @@ export function InventoryPage({
     setNewForm({
       barcode,
       name,
-      unit: 'Cái',
+      unit: 'Lon',
       sellPrice: '',
       initialQty: '10',
       importPrice: '',
@@ -174,6 +185,7 @@ export function InventoryPage({
       lowStockThreshold: '5',
       note: '',
     });
+    setNewUnits([]);
     setCreateOpen(true);
   };
 
@@ -185,6 +197,8 @@ export function InventoryPage({
   const openRestockModal = (product: Product) => {
     const date = todayISO();
     setBatchForm({
+      importUnitConversion: 1,
+      importUnitName: product.unit,
       qty: '10',
       importPrice: product.latestImportPrice ? String(product.latestImportPrice) : '',
       importDate: date,
@@ -203,7 +217,26 @@ export function InventoryPage({
       sellPrice: String(product.sellPrice),
       lowStockThreshold: String(product.lowStockThreshold),
     });
+    setEditUnits(
+      (product.units || []).map((u) => ({
+        unitName: u.unitName,
+        conversionQty: String(u.conversionQty),
+        sellPrice: String(u.sellPrice),
+        barcode: u.barcode || '',
+      })),
+    );
     setEditProduct(product);
+  };
+
+  const parseUnitsForApi = (rows: UnitFormRow[]): ProductUnitInput[] => {
+    return rows
+      .map((r) => ({
+        unitName: r.unitName.trim(),
+        conversionQty: Math.floor(Number(r.conversionQty) || 0),
+        sellPrice: parseCurrencyInput(r.sellPrice),
+        barcode: r.barcode.trim(),
+      }))
+      .filter((u) => u.unitName.length > 0 && u.conversionQty > 1);
   };
 
   const openEditBatchModal = (product: Product, batch: ProductBatch) => {
@@ -260,6 +293,7 @@ export function InventoryPage({
         batchCode: newForm.batchCode.trim() || suggestBatchCode(newForm.importDate),
         lowStockThreshold: Number(newForm.lowStockThreshold) || 5,
         note: newForm.note.trim(),
+        units: parseUnitsForApi(newUnits),
       });
       setCreateOpen(false);
       await onRefresh();
@@ -276,15 +310,25 @@ export function InventoryPage({
     if (!restockProduct || saving) return;
     setSaving(true);
     try {
+      const conv = Math.max(1, batchForm.importUnitConversion || 1);
+      const rawQty = Number(batchForm.qty) || 0;
+      const rawImportPrice = parseCurrencyInput(batchForm.importPrice);
+      const baseQty = rawQty * conv;
+      const baseImportPrice = conv > 1 ? Math.round(rawImportPrice / conv) : rawImportPrice;
+
       await api.addBatch(restockProduct.id, {
-        qty: Number(batchForm.qty) || 0,
-        importPrice: parseCurrencyInput(batchForm.importPrice),
+        qty: baseQty,
+        importPrice: baseImportPrice,
         importDate: batchForm.importDate || todayISO(),
         batchCode: batchForm.batchCode.trim() || suggestBatchCode(batchForm.importDate),
         newSellPrice: batchForm.newSellPrice
           ? parseCurrencyInput(batchForm.newSellPrice)
           : undefined,
-        note: batchForm.note.trim(),
+        note:
+          batchForm.note.trim() ||
+          (conv > 1
+            ? `Nhập ${rawQty} ${batchForm.importUnitName} (${formatVnd(rawImportPrice)}/${batchForm.importUnitName})`
+            : ''),
       });
       const prodName = restockProduct.name;
       setRestockProduct(null);
@@ -308,6 +352,7 @@ export function InventoryPage({
         unit: editForm.unit.trim() || 'Cái',
         sellPrice: parseCurrencyInput(editForm.sellPrice),
         lowStockThreshold: Number(editForm.lowStockThreshold) || 5,
+        units: parseUnitsForApi(editUnits),
       });
       setEditProduct(null);
       await onRefresh();
@@ -586,6 +631,21 @@ export function InventoryPage({
                         </span>
                       </div>
                     </div>
+
+                    {/* Multi-unit sell prices */}
+                    {product.units && product.units.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mt-2">
+                        {product.units.map((u) => (
+                          <span
+                            key={u.id}
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200/70 text-xs text-emerald-800"
+                          >
+                            <strong>{u.unitName}</strong> ({u.conversionQty} {product.unit}):{' '}
+                            <strong className="text-emerald-700">{formatVnd(u.sellPrice)}</strong>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {/* Quick Actions */}
@@ -826,7 +886,7 @@ export function InventoryPage({
                 </div>
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 mb-1.5">
-                    Giá bán (VNĐ) *
+                    Giá bán lẻ ({newForm.unit || 'Lon'}) *
                   </label>
                   <input
                     required
@@ -840,6 +900,157 @@ export function InventoryPage({
                     className="w-full h-12 px-3.5 rounded-xl border border-slate-200 text-sm font-semibold text-emerald-700 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500"
                   />
                 </div>
+              </div>
+
+              {/* Extra Selling Units (Lốc / Thùng / Hộp...) */}
+              <div className="p-4 rounded-2xl bg-emerald-50/40 border border-emerald-200/70 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold text-emerald-900 uppercase tracking-wide">
+                      Đơn vị bán chẵn (Lốc, Thùng...)
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Tùy chọn — đặt giá bán riêng khi khách mua theo lốc / thùng
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNewUnits((prev) => [
+                        ...prev,
+                        { unitName: 'Lốc', conversionQty: '6', sellPrice: '', barcode: '' },
+                      ])
+                    }
+                    className="px-2.5 py-1.5 rounded-xl bg-white border border-emerald-200 text-emerald-700 text-xs font-semibold hover:bg-emerald-50 cursor-pointer"
+                  >
+                    + Lốc (6 {newForm.unit || 'đv'})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNewUnits((prev) => [
+                        ...prev,
+                        { unitName: 'Thùng', conversionQty: '24', sellPrice: '', barcode: '' },
+                      ])
+                    }
+                    className="px-2.5 py-1.5 rounded-xl bg-white border border-emerald-200 text-emerald-700 text-xs font-semibold hover:bg-emerald-50 cursor-pointer"
+                  >
+                    + Thùng (24 {newForm.unit || 'đv'})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNewUnits((prev) => [
+                        ...prev,
+                        { unitName: '', conversionQty: '10', sellPrice: '', barcode: '' },
+                      ])
+                    }
+                    className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+                  >
+                    + Đơn vị khác
+                  </button>
+                </div>
+
+                {newUnits.length > 0 && (
+                  <div className="space-y-2.5">
+                    {newUnits.map((row, idx) => (
+                      <div
+                        key={idx}
+                        className="p-3 rounded-xl bg-white border border-slate-200 space-y-2"
+                      >
+                        <div className="grid grid-cols-12 gap-2 items-end">
+                          <div className="col-span-4">
+                            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                              Tên đơn vị
+                            </label>
+                            <input
+                              type="text"
+                              value={row.unitName}
+                              onChange={(e) =>
+                                setNewUnits((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, unitName: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                              placeholder="Lốc, Thùng"
+                              className="w-full h-10 px-2.5 rounded-lg border border-slate-200 text-xs font-semibold"
+                            />
+                          </div>
+                          <div className="col-span-3">
+                            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                              = mấy {newForm.unit || 'lẻ'}
+                            </label>
+                            <input
+                              type="number"
+                              min={2}
+                              value={row.conversionQty}
+                              onChange={(e) =>
+                                setNewUnits((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, conversionQty: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                              className="w-full h-10 px-2.5 rounded-lg border border-slate-200 text-xs font-bold text-center"
+                            />
+                          </div>
+                          <div className="col-span-4">
+                            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                              Giá bán (VNĐ)
+                            </label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={
+                                row.sellPrice
+                                  ? formatNumber(parseCurrencyInput(row.sellPrice))
+                                  : ''
+                              }
+                              onChange={(e) =>
+                                setNewUnits((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, sellPrice: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                              placeholder="0"
+                              className="w-full h-10 px-2.5 rounded-lg border border-slate-200 text-xs font-bold text-emerald-700"
+                            />
+                          </div>
+                          <div className="col-span-1 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setNewUnits((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="w-8 h-10 rounded-lg text-slate-400 hover:text-rose-600 flex items-center justify-center cursor-pointer"
+                              aria-label="Xóa đơn vị"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                        <input
+                          type="text"
+                          value={row.barcode}
+                          onChange={(e) =>
+                            setNewUnits((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, barcode: e.target.value } : item,
+                              ),
+                            )
+                          }
+                          placeholder="Mã vạch riêng của lốc/thùng (tùy chọn — bỏ trống nếu dùng chung mã)"
+                          className="w-full h-9 px-2.5 rounded-lg bg-slate-50 border border-slate-200/80 text-[11px] font-mono"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Initial Stock & Batch Details */}
@@ -950,10 +1161,65 @@ export function InventoryPage({
                 Lô mới sẽ được lưu riêng giá nhập, khi bán tự trừ lô cũ trước (FIFO).
               </div>
 
+              {/* Unit Selector when Restocking Multi-Unit Product */}
+              {restockProduct.units && restockProduct.units.length > 0 && (
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-600 uppercase">
+                    Nhập hàng theo đơn vị
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBatchForm((prev) => ({
+                          ...prev,
+                          importUnitConversion: 1,
+                          importUnitName: restockProduct.unit,
+                          importPrice: restockProduct.latestImportPrice
+                            ? String(restockProduct.latestImportPrice)
+                            : prev.importPrice,
+                        }))
+                      }
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                        batchForm.importUnitConversion === 1
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {restockProduct.unit} (lẻ)
+                    </button>
+                    {restockProduct.units.map((u) => (
+                      <button
+                        key={u.id}
+                        type="button"
+                        onClick={() =>
+                          setBatchForm((prev) => ({
+                            ...prev,
+                            importUnitConversion: u.conversionQty,
+                            importUnitName: u.unitName,
+                            importPrice: restockProduct.latestImportPrice
+                              ? String(restockProduct.latestImportPrice * u.conversionQty)
+                              : prev.importPrice,
+                          }))
+                        }
+                        className={`px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                          batchForm.importUnitConversion === u.conversionQty &&
+                          batchForm.importUnitName === u.unitName
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {u.unitName} ({u.conversionQty} {restockProduct.unit})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 mb-1.5">
-                    Số lượng nhập thêm *
+                    Số lượng ({batchForm.importUnitName || restockProduct.unit}) *
                   </label>
                   <input
                     required
@@ -966,7 +1232,7 @@ export function InventoryPage({
                 </div>
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 mb-1.5">
-                    Giá nhập đợt này *
+                    Giá nhập / {batchForm.importUnitName || restockProduct.unit} *
                   </label>
                   <input
                     required
@@ -983,6 +1249,25 @@ export function InventoryPage({
                   />
                 </div>
               </div>
+
+              {batchForm.importUnitConversion > 1 && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-medium">
+                  Quy đổi tự động vào kho:{' '}
+                  <strong>
+                    {formatNumber((Number(batchForm.qty) || 0) * batchForm.importUnitConversion)}{' '}
+                    {restockProduct.unit}
+                  </strong>{' '}
+                  • Giá vốn:{' '}
+                  <strong>
+                    {formatVnd(
+                      Math.round(
+                        parseCurrencyInput(batchForm.importPrice) / batchForm.importUnitConversion,
+                      ),
+                    )}{' '}
+                    / {restockProduct.unit}
+                  </strong>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -1061,12 +1346,12 @@ export function InventoryPage({
         </div>
       )}
 
-      {/* Modal: Edit Product Info */}
+      {/* Modal: Edit Product Info & Units */}
       {editProduct && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-xs p-0 sm:p-4">
-          <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden">
+          <div className="w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-              <h3 className="text-lg font-bold text-slate-900">Sửa thông tin sản phẩm</h3>
+              <h3 className="text-lg font-bold text-slate-900">Sửa thông tin & đơn vị bán</h3>
               <button
                 type="button"
                 onClick={() => setEditProduct(null)}
@@ -1075,7 +1360,7 @@ export function InventoryPage({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleEditSubmit} className="p-5 space-y-4">
+            <form onSubmit={handleEditSubmit} className="p-5 space-y-4 overflow-y-auto">
               <div>
                 <label className="block text-sm font-semibold text-slate-700 mb-1.5">
                   Mã sản phẩm / Mã vạch
@@ -1147,7 +1432,7 @@ export function InventoryPage({
               </div>
               <div>
                 <label className="block text-sm font-semibold text-slate-700 mb-1.5">
-                  Ngưỡng báo sắp hết hàng
+                  Ngưỡng báo sắp hết hàng ({editForm.unit || 'đv'})
                 </label>
                 <input
                   type="number"
@@ -1158,6 +1443,167 @@ export function InventoryPage({
                   }
                   className="w-full h-12 px-3.5 rounded-xl border border-slate-200 text-sm"
                 />
+              </div>
+
+              {/* Edit Extra Selling Units */}
+              <div className="p-4 rounded-2xl bg-emerald-50/40 border border-emerald-200/70 space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-bold text-emerald-900 uppercase tracking-wide">
+                    Đơn vị bán chẵn (Lốc, Thùng...)
+                  </p>
+                  {editProduct.latestImportPrice > 0 && (
+                    <span className="text-[11px] text-slate-500">
+                      Vốn lẻ: {formatVnd(editProduct.latestImportPrice)}/{editForm.unit || 'đv'}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditUnits((prev) => [
+                        ...prev,
+                        { unitName: 'Lốc', conversionQty: '6', sellPrice: '', barcode: '' },
+                      ])
+                    }
+                    className="px-2.5 py-1.5 rounded-xl bg-white border border-emerald-200 text-emerald-700 text-xs font-semibold hover:bg-emerald-50 cursor-pointer"
+                  >
+                    + Lốc (6)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditUnits((prev) => [
+                        ...prev,
+                        { unitName: 'Thùng', conversionQty: '24', sellPrice: '', barcode: '' },
+                      ])
+                    }
+                    className="px-2.5 py-1.5 rounded-xl bg-white border border-emerald-200 text-emerald-700 text-xs font-semibold hover:bg-emerald-50 cursor-pointer"
+                  >
+                    + Thùng (24)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditUnits((prev) => [
+                        ...prev,
+                        { unitName: '', conversionQty: '10', sellPrice: '', barcode: '' },
+                      ])
+                    }
+                    className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+                  >
+                    + Đơn vị khác
+                  </button>
+                </div>
+
+                {editUnits.length > 0 && (
+                  <div className="space-y-2.5">
+                    {editUnits.map((row, idx) => {
+                      const convNum = Math.max(1, Number(row.conversionQty) || 1);
+                      const unitCostPreview = editProduct.latestImportPrice * convNum;
+                      return (
+                        <div
+                          key={idx}
+                          className="p-3 rounded-xl bg-white border border-slate-200 space-y-2"
+                        >
+                          <div className="grid grid-cols-12 gap-2 items-end">
+                            <div className="col-span-4">
+                              <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                                Tên đơn vị
+                              </label>
+                              <input
+                                type="text"
+                                value={row.unitName}
+                                onChange={(e) =>
+                                  setEditUnits((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, unitName: e.target.value } : item,
+                                    ),
+                                  )
+                                }
+                                placeholder="Lốc, Thùng"
+                                className="w-full h-10 px-2.5 rounded-lg border border-slate-200 text-xs font-semibold"
+                              />
+                            </div>
+                            <div className="col-span-3">
+                              <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                                = mấy {editForm.unit || 'lẻ'}
+                              </label>
+                              <input
+                                type="number"
+                                min={2}
+                                value={row.conversionQty}
+                                onChange={(e) =>
+                                  setEditUnits((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, conversionQty: e.target.value } : item,
+                                    ),
+                                  )
+                                }
+                                className="w-full h-10 px-2.5 rounded-lg border border-slate-200 text-xs font-bold text-center"
+                              />
+                            </div>
+                            <div className="col-span-4">
+                              <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                                Giá bán (VNĐ)
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={
+                                  row.sellPrice
+                                    ? formatNumber(parseCurrencyInput(row.sellPrice))
+                                    : ''
+                                }
+                                onChange={(e) =>
+                                  setEditUnits((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, sellPrice: e.target.value } : item,
+                                    ),
+                                  )
+                                }
+                                placeholder="0"
+                                className="w-full h-10 px-2.5 rounded-lg border border-slate-200 text-xs font-bold text-emerald-700"
+                              />
+                            </div>
+                            <div className="col-span-1 flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditUnits((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                className="w-8 h-10 rounded-lg text-slate-400 hover:text-rose-600 flex items-center justify-center cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <input
+                              type="text"
+                              value={row.barcode}
+                              onChange={(e) =>
+                                setEditUnits((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, barcode: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                              placeholder="Mã vạch riêng của đơn vị này (tùy chọn)"
+                              className="flex-1 h-8 px-2.5 rounded-lg bg-slate-50 border border-slate-200/80 text-[11px] font-mono"
+                            />
+                            {unitCostPreview > 0 && (
+                              <span className="text-[10px] text-slate-500 shrink-0">
+                                Vốn: {formatVnd(unitCostPreview)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
               <div className="flex gap-2.5 pt-2">
                 <button

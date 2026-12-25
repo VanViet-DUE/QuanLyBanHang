@@ -104,16 +104,20 @@ export function buildAnalyticsReport(
     const effectiveRatio = inv.subtotal > 0 ? inv.totalAmount / inv.subtotal : 1;
 
     for (const item of inv.items) {
-      const netQty = Math.max(0, item.qty - item.returnedQty);
+      const conv = Math.max(1, item.conversionQty || 1);
+      const netQty = Math.max(0, item.qty - item.returnedQty) * conv;
+      const retBaseQty = item.returnedQty * conv;
       itemsSold += netQty;
-      itemsReturned += item.returnedQty;
+      itemsReturned += retBaseQty;
 
       // Actual remaining cost from FIFO allocations
       const netItemCost = item.allocations.reduce(
         (sum, a) => sum + Math.max(0, a.qty - a.returnedQty) * a.unitCost,
         0,
       );
-      const netItemRevenue = Math.round(netQty * item.unitPrice * effectiveRatio);
+      const netItemRevenue = Math.round(
+        Math.max(0, item.qty - item.returnedQty) * item.unitPrice * effectiveRatio,
+      );
 
       const cur = productPerf.get(item.productId) || {
         productId: item.productId,
@@ -125,7 +129,7 @@ export function buildAnalyticsReport(
         cost: 0,
       };
       cur.qtySold += netQty;
-      cur.qtyReturned += item.returnedQty;
+      cur.qtyReturned += retBaseQty;
       cur.revenue += netItemRevenue;
       cur.cost += netItemCost;
       productPerf.set(item.productId, cur);
@@ -214,7 +218,8 @@ export function buildAnalyticsReport(
   for (const inv of invoices) {
     if (new Date(inv.createdAt) >= fourteenDaysAgo) {
       for (const item of inv.items) {
-        const net = Math.max(0, item.qty - item.returnedQty);
+        const conv = Math.max(1, item.conversionQty || 1);
+        const net = Math.max(0, item.qty - item.returnedQty) * conv;
         recentQtyByProduct.set(item.productId, (recentQtyByProduct.get(item.productId) || 0) + net);
       }
     }

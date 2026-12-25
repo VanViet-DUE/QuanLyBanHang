@@ -4,13 +4,13 @@
 
 ## Tính năng chính
 1. **Bán hàng (POS) & Quét mã vạch**:
-   - Quét mã vạch bằng **camera điện thoại / webcam** (EAN-13, EAN-8, UPC, Code-128, QR...), hỗ trợ quét từ ảnh chụp và **máy quét mã vạch cầm tay USB/Bluetooth**.
+   - Quét mã vạch bằng **camera điện thoại / webcam** độ phân giải HD (`BarcodeDetector` + `ZXing-C++ WASM`), hỗ trợ quét từ ảnh chụp và **máy quét mã vạch cầm tay USB/Bluetooth**.
+   - **Đơn vị bán đa quy cách (Lon / Lốc / Thùng...):** quét mã hoặc chạm sản phẩm hiện khung chọn đơn vị bán & số lượng, tự trừ tồn kho theo đơn vị nhỏ nhất (FIFO) và hỗ trợ mua kết hợp cả lốc và lẻ trong cùng 1 hóa đơn.
    - **Bán hàng không cần mã vạch**: gõ tên sản phẩm (có dấu hoặc không dấu) sẽ hiện ngay danh sách gợi ý kèm giá & tồn kho để bấm chọn thêm nhanh vào đơn.
    - Tăng/giảm số lượng nhanh, **nhập trực tiếp số tiền giảm giá (VNĐ)**, tự tính thành tiền và tiền thối lại khách.
-   - Tự động trừ tồn kho theo nguyên tắc **FIFO (Nhập trước — Xuất trước)** để tính đúng giá vốn thực tế.
 2. **Quản lý Sản phẩm & Tồn kho theo Lô nhập (FIFO)**:
-   - Thêm sản phẩm mới (quét mã vạch, nhập tay, **bấm "Tự tạo mã"** dạng `SP-xxxxxx`, hoặc để trống để hệ thống tự cấp mã): tên, đơn vị, giá bán, số lượng, giá nhập, ngày nhập, mã lô nhập.
-   - **Giải quyết nhiều giá nhập khác nhau ở các thời điểm**: mỗi lần nhập hàng tạo thành 1 lô riêng với ngày nhập và giá nhập độc lập. Bấm **Quét mã nhập hàng** hoặc gõ tên chọn từ gợi ý để mở ngay khung nhập lô mới.
+   - Thêm sản phẩm mới (quét mã vạch, nhập tay, **bấm "Tự tạo mã"** dạng `SP-xxxxxx`, hoặc để trống để hệ thống tự cấp mã): tên, đơn vị lẻ, giá nhập, giá bán lẻ và các đơn vị bán chẵn (Lốc/Thùng với giá bán & mã vạch riêng).
+   - **Giải quyết nhiều giá nhập khác nhau ở các thời điểm**: mỗi lần nhập hàng tạo thành 1 lô riêng với ngày nhập và giá nhập độc lập; có nút **Sửa lô** và cho phép nhập thêm hàng theo Thùng/Lốc tự quy đổi về đơn vị lẻ.
 3. **Quản lý Hóa đơn & Trả hàng**:
    - Xem chi tiết từng hóa đơn và đúng lô hàng đã xuất.
    - Hỗ trợ **trả một phần hoặc trả toàn bộ hóa đơn**, tự động hoàn số lượng về đúng lô nhập ban đầu và cập nhật lại doanh thu / lợi nhuận thực.

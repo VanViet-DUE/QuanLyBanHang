@@ -20,6 +20,18 @@ CREATE TABLE IF NOT EXISTS products (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS product_units (
+  id SERIAL PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  unit_name VARCHAR(50) NOT NULL,
+  conversion_qty INTEGER NOT NULL CHECK (conversion_qty > 1),
+  sell_price NUMERIC(14,2) NOT NULL CHECK (sell_price >= 0),
+  barcode VARCHAR(64) NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_units_product
+  ON product_units(product_id);
+
 CREATE TABLE IF NOT EXISTS inventory_batches (
   id SERIAL PRIMARY KEY,
   product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
@@ -61,6 +73,7 @@ CREATE TABLE IF NOT EXISTS invoice_items (
   barcode VARCHAR(64) NOT NULL,
   product_name VARCHAR(255) NOT NULL,
   unit VARCHAR(50) NOT NULL DEFAULT 'Cái',
+  conversion_qty INTEGER NOT NULL DEFAULT 1 CHECK (conversion_qty >= 1),
   qty INTEGER NOT NULL CHECK (qty > 0),
   returned_qty INTEGER NOT NULL DEFAULT 0 CHECK (returned_qty >= 0),
   unit_price NUMERIC(14,2) NOT NULL,

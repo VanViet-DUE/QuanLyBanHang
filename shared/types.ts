@@ -10,6 +10,22 @@ export interface ProductBatch {
   createdAt: string;
 }
 
+export interface ProductUnit {
+  id: number;
+  productId: number;
+  unitName: string;
+  conversionQty: number;
+  sellPrice: number;
+  barcode: string;
+}
+
+export interface ProductUnitInput {
+  unitName: string;
+  conversionQty: number;
+  sellPrice: number;
+  barcode?: string;
+}
+
 export interface Product {
   id: number;
   barcode: string;
@@ -22,6 +38,7 @@ export interface Product {
   minActiveImportPrice: number | null;
   maxActiveImportPrice: number | null;
   avgActiveImportPrice: number;
+  units: ProductUnit[];
   batches: ProductBatch[];
   createdAt: string;
   updatedAt: string;
@@ -38,6 +55,7 @@ export interface CreateProductInput {
   importDate: string;
   batchCode?: string;
   note?: string;
+  units?: ProductUnitInput[];
 }
 
 export interface UpdateProductInput {
@@ -46,6 +64,7 @@ export interface UpdateProductInput {
   unit?: string;
   sellPrice?: number;
   lowStockThreshold?: number;
+  units?: ProductUnitInput[];
 }
 
 export interface AddBatchInput {
@@ -89,6 +108,7 @@ export interface InvoiceItem {
   barcode: string;
   productName: string;
   unit: string;
+  conversionQty: number;
   qty: number;
   returnedQty: number;
   unitPrice: number;
@@ -140,6 +160,7 @@ export interface CreateInvoiceInput {
   items: {
     productId: number;
     qty: number;
+    unitId?: number | null;
   }[];
   discountAmount: number;
   paymentMethod: 'cash' | 'transfer';

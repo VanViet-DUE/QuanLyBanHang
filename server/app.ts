@@ -139,6 +139,7 @@ app.post('/api/products', async (req, res) => {
       importDate,
       batchCode,
       note,
+      units,
     } = req.body;
 
     const finalBarcode =
@@ -167,6 +168,7 @@ app.post('/api/products', async (req, res) => {
       importDate: importDate ? String(importDate) : new Date().toISOString().slice(0, 10),
       batchCode: batchCode ? String(batchCode) : undefined,
       note: note ? String(note) : '',
+      units: Array.isArray(units) ? units : undefined,
     });
     res.status(201).json({ product });
   } catch (err) {
@@ -204,6 +206,7 @@ app.put('/api/products/:id', async (req, res) => {
       sellPrice: req.body.sellPrice !== undefined ? Number(req.body.sellPrice) : undefined,
       lowStockThreshold:
         req.body.lowStockThreshold !== undefined ? Number(req.body.lowStockThreshold) : undefined,
+      units: Array.isArray(req.body.units) ? req.body.units : undefined,
     });
     res.json({ product });
   } catch (err) {

@@ -9,6 +9,8 @@ import type {
   InvoiceItemBatchAllocation,
   Product,
   ProductBatch,
+  ProductUnit,
+  ProductUnitInput,
   ReturnRecord,
   UpdateBatchInput,
   UpdateProductInput,
@@ -68,14 +70,25 @@ export class PostgresRepository implements DbRepository {
   }
 
   async init(): Promise<void> {
-    // Fast-path check on serverless cold starts: skip DDL if all tables including users already exist
+    // Fast-path check on serverless cold starts: skip DDL if all tables & columns exist
     try {
       const check = await this.pool.query(
         `SELECT to_regclass('public.products') AS p,
+                to_regclass('public.product_units') AS pu,
                 to_regclass('public.return_items') AS r,
-                to_regclass('public.users') AS u`,
+                to_regclass('public.users') AS u,
+                EXISTS (
+                  SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = 'public' AND table_name = 'invoice_items' AND column_name = 'conversion_qty'
+                ) AS has_conv`,
       );
-      if (check.rows[0]?.p && check.rows[0]?.r && check.rows[0]?.u) {
+      if (
+        check.rows[0]?.p &&
+        check.rows[0]?.pu &&
+        check.rows[0]?.r &&
+        check.rows[0]?.u &&
+        check.rows[0]?.has_conv
+      ) {
         return;
       }
     } catch {
@@ -102,6 +115,18 @@ export class PostgresRepository implements DbRepository {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      CREATE TABLE IF NOT EXISTS product_units (
+        id SERIAL PRIMARY KEY,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        unit_name VARCHAR(50) NOT NULL,
+        conversion_qty INTEGER NOT NULL CHECK (conversion_qty > 1),
+        sell_price NUMERIC(14,2) NOT NULL CHECK (sell_price >= 0),
+        barcode VARCHAR(64) NOT NULL DEFAULT ''
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_product_units_product
+        ON product_units(product_id);
 
       CREATE TABLE IF NOT EXISTS inventory_batches (
         id SERIAL PRIMARY KEY,
@@ -144,12 +169,16 @@ export class PostgresRepository implements DbRepository {
         barcode VARCHAR(64) NOT NULL,
         product_name VARCHAR(255) NOT NULL,
         unit VARCHAR(50) NOT NULL DEFAULT 'Cái',
+        conversion_qty INTEGER NOT NULL DEFAULT 1,
         qty INTEGER NOT NULL CHECK (qty > 0),
         returned_qty INTEGER NOT NULL DEFAULT 0 CHECK (returned_qty >= 0),
         unit_price NUMERIC(14,2) NOT NULL,
         unit_cost_avg NUMERIC(14,2) NOT NULL,
         line_total NUMERIC(14,2) NOT NULL
       );
+
+      ALTER TABLE invoice_items
+        ADD COLUMN IF NOT EXISTS conversion_qty INTEGER NOT NULL DEFAULT 1;
 
       CREATE TABLE IF NOT EXISTS invoice_item_batches (
         id SERIAL PRIMARY KEY,
@@ -245,13 +274,31 @@ export class PostgresRepository implements DbRepository {
     };
   }
 
+  private mapUnit(row: Record<string, unknown>): ProductUnit {
+    return {
+      id: toNum(row.id),
+      productId: toNum(row.product_id),
+      unitName: String(row.unit_name),
+      conversionQty: toNum(row.conversion_qty),
+      sellPrice: toNum(row.sell_price),
+      barcode: String(row.barcode || ''),
+    };
+  }
+
   private async attachBatches(productRows: Record<string, unknown>[]): Promise<Product[]> {
     if (productRows.length === 0) return [];
     const ids = productRows.map((r) => toNum(r.id));
-    const batchRes = await this.pool.query(
-      `SELECT * FROM inventory_batches WHERE product_id = ANY($1::int[]) ORDER BY import_date ASC, id ASC`,
-      [ids],
-    );
+    const [batchRes, unitRes] = await Promise.all([
+      this.pool.query(
+        `SELECT * FROM inventory_batches WHERE product_id = ANY($1::int[]) ORDER BY import_date ASC, id ASC`,
+        [ids],
+      ),
+      this.pool.query(
+        `SELECT * FROM product_units WHERE product_id = ANY($1::int[]) ORDER BY conversion_qty ASC, id ASC`,
+        [ids],
+      ),
+    ]);
+
     const byProduct = new Map<number, ProductBatch[]>();
     for (const row of batchRes.rows) {
       const b = this.mapBatch(row);
@@ -259,6 +306,15 @@ export class PostgresRepository implements DbRepository {
       list.push(b);
       byProduct.set(b.productId, list);
     }
+
+    const unitsByProduct = new Map<number, ProductUnit[]>();
+    for (const row of unitRes.rows) {
+      const u = this.mapUnit(row);
+      const list = unitsByProduct.get(u.productId) || [];
+      list.push(u);
+      unitsByProduct.set(u.productId, list);
+    }
+
     return productRows.map((r) =>
       buildProductSummary(
         {
@@ -272,8 +328,30 @@ export class PostgresRepository implements DbRepository {
           updatedAt: new Date(String(r.updated_at)).toISOString(),
         },
         byProduct.get(toNum(r.id)) || [],
+        unitsByProduct.get(toNum(r.id)) || [],
       ),
     );
+  }
+
+  private async replaceProductUnits(
+    client: pg.PoolClient,
+    productId: number,
+    units?: ProductUnitInput[],
+  ): Promise<void> {
+    if (!units) return;
+    await client.query(`DELETE FROM product_units WHERE product_id = $1`, [productId]);
+    for (const u of units) {
+      const unitName = String(u.unitName || '').trim();
+      const conversionQty = Math.floor(Number(u.conversionQty || 0));
+      const sellPrice = Number(u.sellPrice || 0);
+      const barcode = String(u.barcode || '').trim();
+      if (!unitName || conversionQty <= 1 || sellPrice < 0) continue;
+      await client.query(
+        `INSERT INTO product_units (product_id, unit_name, conversion_qty, sell_price, barcode)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [productId, unitName, conversionQty, sellPrice, barcode],
+      );
+    }
   }
 
   async listProducts(search?: string): Promise<Product[]> {
@@ -297,9 +375,14 @@ export class PostgresRepository implements DbRepository {
   }
 
   async getProductByBarcode(barcode: string): Promise<Product | null> {
-    const res = await this.pool.query(`SELECT * FROM products WHERE barcode = $1`, [
-      barcode.trim(),
-    ]);
+    const code = barcode.trim();
+    const res = await this.pool.query(
+      `SELECT p.* FROM products p
+       LEFT JOIN product_units pu ON pu.product_id = p.id
+       WHERE p.barcode = $1 OR (pu.barcode <> '' AND pu.barcode = $1)
+       LIMIT 1`,
+      [code],
+    );
     if (res.rows.length === 0) return null;
     const products = await this.attachBatches(res.rows);
     return products[0];
@@ -328,6 +411,10 @@ export class PostgresRepository implements DbRepository {
         ],
       );
       const productId = toNum(prodRes.rows[0].id);
+
+      if (input.units && input.units.length > 0) {
+        await this.replaceProductUnits(client, productId, input.units);
+      }
 
       if (input.initialQty > 0) {
         const importDate = input.importDate || formatDateISO();
@@ -362,12 +449,26 @@ export class PostgresRepository implements DbRepository {
     const lowStockThreshold =
       input.lowStockThreshold !== undefined ? input.lowStockThreshold : current.lowStockThreshold;
 
-    await this.pool.query(
-      `UPDATE products
-       SET barcode = $1, name = $2, unit = $3, sell_price = $4, low_stock_threshold = $5, updated_at = NOW()
-       WHERE id = $6`,
-      [barcode, name, unit, sellPrice, lowStockThreshold, id],
-    );
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `UPDATE products
+         SET barcode = $1, name = $2, unit = $3, sell_price = $4, low_stock_threshold = $5, updated_at = NOW()
+         WHERE id = $6`,
+        [barcode, name, unit, sellPrice, lowStockThreshold, id],
+      );
+      if (input.units !== undefined) {
+        await this.replaceProductUnits(client, id, input.units);
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+
     const updated = await this.getProductById(id);
     if (!updated) throw new Error('Không tìm thấy sản phẩm');
     return updated;
@@ -531,6 +632,7 @@ export class PostgresRepository implements DbRepository {
         barcode: String(row.barcode),
         productName: String(row.product_name),
         unit: String(row.unit || 'Cái'),
+        conversionQty: Math.max(1, toNum(row.conversion_qty || 1)),
         qty: toNum(row.qty),
         returnedQty: toNum(row.returned_qty),
         unitPrice: toNum(row.unit_price),
@@ -650,11 +752,22 @@ export class PostgresRepository implements DbRepository {
     try {
       await client.query('BEGIN');
 
-      // Consolidate duplicate productIds
-      const merged = new Map<number, number>();
+      // Consolidate duplicate (productId, unitId) lines
+      const mergedLines = new Map<string, { productId: number; unitId: number | null; qty: number }>();
       for (const item of input.items) {
         if (item.qty <= 0) throw new Error('Số lượng bán phải lớn hơn 0');
-        merged.set(item.productId, (merged.get(item.productId) || 0) + Math.floor(item.qty));
+        const unitId = item.unitId ? Number(item.unitId) : null;
+        const key = `${item.productId}:${unitId ?? 'base'}`;
+        const existing = mergedLines.get(key);
+        if (existing) {
+          existing.qty += Math.floor(item.qty);
+        } else {
+          mergedLines.set(key, {
+            productId: item.productId,
+            unitId,
+            qty: Math.floor(item.qty),
+          });
+        }
       }
 
       let subtotal = 0;
@@ -665,6 +778,7 @@ export class PostgresRepository implements DbRepository {
         barcode: string;
         productName: string;
         unit: string;
+        conversionQty: number;
         qty: number;
         unitPrice: number;
         unitCostAvg: number;
@@ -678,7 +792,8 @@ export class PostgresRepository implements DbRepository {
         }[];
       }[] = [];
 
-      for (const [productId, qty] of merged.entries()) {
+      for (const line of mergedLines.values()) {
+        const { productId, unitId, qty } = line;
         const prodRes = await client.query(`SELECT * FROM products WHERE id = $1 FOR UPDATE`, [
           productId,
         ]);
@@ -686,7 +801,29 @@ export class PostgresRepository implements DbRepository {
           throw new Error(`Không tìm thấy sản phẩm #${productId}`);
         }
         const prod = prodRes.rows[0];
-        const unitPrice = toNum(prod.sell_price);
+        let unitPrice = toNum(prod.sell_price);
+        let unitLabel = String(prod.unit || 'Cái');
+        let conversionQty = 1;
+        let lineBarcode = String(prod.barcode);
+
+        if (unitId !== null) {
+          const uRes = await client.query(
+            `SELECT * FROM product_units WHERE id = $1 AND product_id = $2`,
+            [unitId, productId],
+          );
+          if (uRes.rows.length === 0) {
+            throw new Error(`Không tìm thấy đơn vị bán của "${prod.name}"`);
+          }
+          const u = uRes.rows[0];
+          unitPrice = toNum(u.sell_price);
+          unitLabel = String(u.unit_name);
+          conversionQty = Math.max(1, toNum(u.conversion_qty));
+          if (u.barcode && String(u.barcode).trim()) {
+            lineBarcode = String(u.barcode).trim();
+          }
+        }
+
+        const baseQtyNeeded = qty * conversionQty;
 
         // FIFO batch selection with row-level lock
         const batchesRes = await client.query(
@@ -698,13 +835,13 @@ export class PostgresRepository implements DbRepository {
         );
 
         const available = batchesRes.rows.reduce((sum, b) => sum + toNum(b.remaining_qty), 0);
-        if (available < qty) {
+        if (available < baseQtyNeeded) {
           throw new Error(
-            `Sản phẩm "${prod.name}" không đủ tồn kho (còn ${available}, cần ${qty})`,
+            `Sản phẩm "${prod.name}" không đủ tồn kho (còn ${available} ${prod.unit}, cần ${baseQtyNeeded} ${prod.unit})`,
           );
         }
 
-        let remainingToDeduct = qty;
+        let remainingToDeduct = baseQtyNeeded;
         let itemCost = 0;
         const allocations: {
           batchId: number;
@@ -743,9 +880,10 @@ export class PostgresRepository implements DbRepository {
 
         preparedItems.push({
           productId,
-          barcode: String(prod.barcode),
+          barcode: lineBarcode,
           productName: String(prod.name),
-          unit: String(prod.unit || 'Cái'),
+          unit: unitLabel,
+          conversionQty,
           qty,
           unitPrice,
           unitCostAvg: Math.round(itemCost / qty),
@@ -780,9 +918,9 @@ export class PostgresRepository implements DbRepository {
       for (const item of preparedItems) {
         const itemRes = await client.query(
           `INSERT INTO invoice_items (
-             invoice_id, product_id, barcode, product_name, unit,
+             invoice_id, product_id, barcode, product_name, unit, conversion_qty,
              qty, returned_qty, unit_price, unit_cost_avg, line_total
-           ) VALUES ($1, $2, $3, $4, $5, $6, 0, $7, $8, $9)
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8, $9, $10)
            RETURNING id`,
           [
             invoiceId,
@@ -790,6 +928,7 @@ export class PostgresRepository implements DbRepository {
             item.barcode,
             item.productName,
             item.unit,
+            item.conversionQty,
             item.qty,
             item.unitPrice,
             item.unitCostAvg,
@@ -877,7 +1016,8 @@ export class PostgresRepository implements DbRepository {
           );
         }
 
-        // Restore batches in reverse order (LIFO of what was allocated) so FIFO order stays accurate
+        // Restore batches in reverse order (LIFO of what was allocated) in base units
+        const conversionQty = Math.max(1, toNum(itemRow.conversion_qty || 1));
         const allocsRes = await client.query(
           `SELECT * FROM invoice_item_batches
            WHERE invoice_item_id = $1 AND (qty - returned_qty) > 0
@@ -886,7 +1026,7 @@ export class PostgresRepository implements DbRepository {
           [reqItem.invoiceItemId],
         );
 
-        let leftToRestore = retQty;
+        let leftToRestore = retQty * conversionQty;
         for (const alloc of allocsRes.rows) {
           if (leftToRestore <= 0) break;
           const allocReturnable = toNum(alloc.qty) - toNum(alloc.returned_qty);
