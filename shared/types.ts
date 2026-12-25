@@ -57,6 +57,22 @@ export interface AddBatchInput {
   note?: string;
 }
 
+export interface UpdateBatchInput {
+  batchCode?: string;
+  importDate?: string;
+  importPrice?: number;
+  initialQty?: number;
+  remainingQty?: number;
+  note?: string;
+}
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  fullName: string;
+  role: string;
+}
+
 export interface InvoiceItemBatchAllocation {
   id: number;
   batchId: number;

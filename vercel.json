@@ -18,7 +18,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|wasm/).*)",
+      "source": "/((?!api/|assets/|wasm/|favicon\\.svg).*)",
       "destination": "/index.html"
     }
   ]

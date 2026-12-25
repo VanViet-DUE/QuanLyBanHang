@@ -3,10 +3,16 @@ import cors from 'cors';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ReportPeriod } from '../shared/types.js';
+import type { AuthUser, ReportPeriod } from '../shared/types.js';
 import { generateProductCode } from './db/helpers.js';
 import { getDb } from './db/index.js';
 import { answerAiQuestion, buildAnalyticsReport } from './services/aiAnalytics.js';
+import {
+  createAuthToken,
+  hashPassword,
+  verifyAuthToken,
+  verifyPassword,
+} from './services/auth.js';
 
 export const app = express();
 
@@ -24,6 +30,76 @@ app.get('/api/health', async (_req, res) => {
     res.json({ ok: true, dbMode: db.mode });
   } catch (err) {
     res.status(500).json({ ok: false, error: getErrorMessage(err) });
+  }
+});
+
+// Authentication (Public Login)
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const db = await getDb();
+    const username = String(req.body.username || '').trim();
+    const password = String(req.body.password || '');
+    if (!username || !password) {
+      return res.status(400).json({ error: 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu' });
+    }
+    const stored = await db.findUserByUsername(username);
+    if (!stored || !verifyPassword(password, stored.passwordHash)) {
+      return res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không đúng' });
+    }
+    const user: AuthUser = {
+      id: stored.id,
+      username: stored.username,
+      fullName: stored.fullName,
+      role: stored.role,
+    };
+    const token = createAuthToken(user);
+    res.json({ token, user, dbMode: db.mode });
+  } catch (err) {
+    res.status(500).json({ error: getErrorMessage(err) });
+  }
+});
+
+// Protect all other /api/* endpoints
+app.use('/api', (req, res, next) => {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const user = token ? verifyAuthToken(token) : null;
+  if (!user) {
+    return res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại' });
+  }
+  res.locals.user = user;
+  next();
+});
+
+app.get('/api/auth/me', async (_req, res) => {
+  try {
+    const db = await getDb();
+    res.json({ user: res.locals.user as AuthUser, dbMode: db.mode });
+  } catch (err) {
+    res.status(500).json({ error: getErrorMessage(err) });
+  }
+});
+
+app.post('/api/auth/change-password', async (req, res) => {
+  try {
+    const db = await getDb();
+    const authUser = res.locals.user as AuthUser;
+    const currentPassword = String(req.body.currentPassword || '');
+    const newPassword = String(req.body.newPassword || '');
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({ error: 'Vui lòng nhập mật khẩu hiện tại và mật khẩu mới' });
+    }
+    if (newPassword.length < 4) {
+      return res.status(400).json({ error: 'Mật khẩu mới cần tối thiểu 4 ký tự' });
+    }
+    const stored = await db.findUserById(authUser.id);
+    if (!stored || !verifyPassword(currentPassword, stored.passwordHash)) {
+      return res.status(400).json({ error: 'Mật khẩu hiện tại không đúng' });
+    }
+    await db.updateUserPassword(authUser.id, hashPassword(newPassword));
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: getErrorMessage(err) });
   }
 });
 
@@ -98,6 +174,25 @@ app.post('/api/products', async (req, res) => {
   }
 });
 
+app.put('/api/batches/:batchId', async (req, res) => {
+  try {
+    const db = await getDb();
+    const batchId = Number(req.params.batchId);
+    const { batchCode, importDate, importPrice, initialQty, remainingQty, note } = req.body;
+    const product = await db.updateBatch(batchId, {
+      batchCode: batchCode !== undefined ? String(batchCode) : undefined,
+      importDate: importDate !== undefined ? String(importDate) : undefined,
+      importPrice: importPrice !== undefined ? Number(importPrice) : undefined,
+      initialQty: initialQty !== undefined ? Number(initialQty) : undefined,
+      remainingQty: remainingQty !== undefined ? Number(remainingQty) : undefined,
+      note: note !== undefined ? String(note) : undefined,
+    });
+    res.json({ product });
+  } catch (err) {
+    res.status(400).json({ error: getErrorMessage(err) });
+  }
+});
+
 app.put('/api/products/:id', async (req, res) => {
   try {
     const db = await getDb();
@@ -149,6 +244,25 @@ app.post('/api/products/:id/batches', async (req, res) => {
       note: note ? String(note) : '',
     });
     res.status(201).json({ product });
+  } catch (err) {
+    res.status(400).json({ error: getErrorMessage(err) });
+  }
+});
+
+app.put('/api/batches/:batchId', async (req, res) => {
+  try {
+    const db = await getDb();
+    const batchId = Number(req.params.batchId);
+    const { batchCode, importDate, importPrice, initialQty, remainingQty, note } = req.body;
+    const product = await db.updateBatch(batchId, {
+      batchCode: batchCode !== undefined ? String(batchCode) : undefined,
+      importDate: importDate !== undefined ? String(importDate) : undefined,
+      importPrice: importPrice !== undefined ? Number(importPrice) : undefined,
+      initialQty: initialQty !== undefined ? Number(initialQty) : undefined,
+      remainingQty: remainingQty !== undefined ? Number(remainingQty) : undefined,
+      note: note !== undefined ? String(note) : undefined,
+    });
+    res.json({ product });
   } catch (err) {
     res.status(400).json({ error: getErrorMessage(err) });
   }

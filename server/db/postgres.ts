@@ -10,8 +10,10 @@ import type {
   Product,
   ProductBatch,
   ReturnRecord,
+  UpdateBatchInput,
   UpdateProductInput,
 } from '../../shared/types.js';
+import { getDefaultAdminCredentials, hashPassword } from '../services/auth.js';
 import {
   buildProductSummary,
   formatDateISO,
@@ -19,7 +21,7 @@ import {
   generateInvoiceCode,
   generateReturnCode,
 } from './helpers.js';
-import type { DbRepository } from './interface.js';
+import type { DbRepository, StoredUser } from './interface.js';
 
 const { Pool } = pg;
 
@@ -66,12 +68,14 @@ export class PostgresRepository implements DbRepository {
   }
 
   async init(): Promise<void> {
-    // Fast-path check on serverless cold starts: skip DDL if tables already exist
+    // Fast-path check on serverless cold starts: skip DDL if all tables including users already exist
     try {
       const check = await this.pool.query(
-        `SELECT to_regclass('public.products') AS p, to_regclass('public.return_items') AS r`,
+        `SELECT to_regclass('public.products') AS p,
+                to_regclass('public.return_items') AS r,
+                to_regclass('public.users') AS u`,
       );
-      if (check.rows[0]?.p && check.rows[0]?.r) {
+      if (check.rows[0]?.p && check.rows[0]?.r && check.rows[0]?.u) {
         return;
       }
     } catch {
@@ -79,6 +83,15 @@ export class PostgresRepository implements DbRepository {
     }
 
     await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        username VARCHAR(64) UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        full_name VARCHAR(120) NOT NULL DEFAULT 'Chủ cửa hàng',
+        role VARCHAR(32) NOT NULL DEFAULT 'admin',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
       CREATE TABLE IF NOT EXISTS products (
         id SERIAL PRIMARY KEY,
         barcode VARCHAR(64) UNIQUE NOT NULL,
@@ -169,6 +182,53 @@ export class PostgresRepository implements DbRepository {
         refund_subtotal NUMERIC(14,2) NOT NULL
       );
     `);
+
+    // Ensure at least one default admin account exists
+    const userCountRes = await this.pool.query(`SELECT COUNT(*)::int AS cnt FROM users`);
+    if (toNum(userCountRes.rows[0]?.cnt) === 0) {
+      const { username, password } = getDefaultAdminCredentials();
+      await this.pool.query(
+        `INSERT INTO users (username, password_hash, full_name, role)
+         VALUES ($1, $2, 'Chủ cửa hàng', 'admin')
+         ON CONFLICT (username) DO NOTHING`,
+        [username, hashPassword(password)],
+      );
+    }
+  }
+
+  async findUserByUsername(username: string): Promise<StoredUser | null> {
+    const res = await this.pool.query(`SELECT * FROM users WHERE LOWER(username) = LOWER($1)`, [
+      username.trim(),
+    ]);
+    if (res.rows.length === 0) return null;
+    const r = res.rows[0];
+    return {
+      id: toNum(r.id),
+      username: String(r.username),
+      fullName: String(r.full_name || 'Chủ cửa hàng'),
+      role: String(r.role || 'admin'),
+      passwordHash: String(r.password_hash),
+    };
+  }
+
+  async findUserById(id: number): Promise<StoredUser | null> {
+    const res = await this.pool.query(`SELECT * FROM users WHERE id = $1`, [id]);
+    if (res.rows.length === 0) return null;
+    const r = res.rows[0];
+    return {
+      id: toNum(r.id),
+      username: String(r.username),
+      fullName: String(r.full_name || 'Chủ cửa hàng'),
+      role: String(r.role || 'admin'),
+      passwordHash: String(r.password_hash),
+    };
+  }
+
+  async updateUserPassword(id: number, newPasswordHash: string): Promise<void> {
+    await this.pool.query(`UPDATE users SET password_hash = $1 WHERE id = $2`, [
+      newPasswordHash,
+      id,
+    ]);
   }
 
   private mapBatch(row: Record<string, unknown>): ProductBatch {
@@ -347,6 +407,65 @@ export class PostgresRepository implements DbRepository {
       await client.query('COMMIT');
       const updated = await this.getProductById(productId);
       if (!updated) throw new Error('Không tìm thấy sản phẩm');
+      return updated;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async updateBatch(batchId: number, input: UpdateBatchInput): Promise<Product> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const curRes = await client.query(
+        `SELECT * FROM inventory_batches WHERE id = $1 FOR UPDATE`,
+        [batchId],
+      );
+      if (curRes.rows.length === 0) throw new Error('Không tìm thấy lô hàng cần sửa');
+      const cur = curRes.rows[0];
+      const productId = toNum(cur.product_id);
+
+      const batchCode =
+        input.batchCode !== undefined && input.batchCode.trim()
+          ? input.batchCode.trim()
+          : String(cur.batch_code);
+      const importDate =
+        input.importDate !== undefined && input.importDate.trim()
+          ? input.importDate.trim()
+          : toDateOnly(cur.import_date);
+      const importPrice =
+        input.importPrice !== undefined ? input.importPrice : toNum(cur.import_price);
+      const remainingQty =
+        input.remainingQty !== undefined
+          ? Math.floor(input.remainingQty)
+          : toNum(cur.remaining_qty);
+      let initialQty =
+        input.initialQty !== undefined ? Math.floor(input.initialQty) : toNum(cur.initial_qty);
+      if (remainingQty > initialQty) {
+        initialQty = remainingQty;
+      }
+      const note = input.note !== undefined ? input.note.trim() : String(cur.note || '');
+
+      if (importPrice < 0 || remainingQty < 0 || initialQty < 0) {
+        throw new Error('Giá nhập và số lượng lô không được nhỏ hơn 0');
+      }
+
+      await client.query(
+        `UPDATE inventory_batches
+         SET batch_code = $1, import_date = $2, import_price = $3,
+             initial_qty = $4, remaining_qty = $5, note = $6
+         WHERE id = $7`,
+        [batchCode, importDate, importPrice, initialQty, remainingQty, note, batchId],
+      );
+
+      await client.query(`UPDATE products SET updated_at = NOW() WHERE id = $1`, [productId]);
+      await client.query('COMMIT');
+
+      const updated = await this.getProductById(productId);
+      if (!updated) throw new Error('Không tìm thấy sản phẩm của lô hàng');
       return updated;
     } catch (err) {
       await client.query('ROLLBACK');

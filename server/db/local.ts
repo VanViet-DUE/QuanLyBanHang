@@ -11,8 +11,10 @@ import type {
   Product,
   ProductBatch,
   ReturnRecord,
+  UpdateBatchInput,
   UpdateProductInput,
 } from '../../shared/types.js';
+import { getDefaultAdminCredentials, hashPassword } from '../services/auth.js';
 import {
   buildProductSummary,
   formatDateISO,
@@ -20,7 +22,7 @@ import {
   generateInvoiceCode,
   generateReturnCode,
 } from './helpers.js';
-import type { DbRepository } from './interface.js';
+import type { DbRepository, StoredUser } from './interface.js';
 import { seedSampleRetailData } from './postgres.js';
 
 interface StoredProduct {
@@ -36,6 +38,7 @@ interface StoredProduct {
 
 interface LocalDbState {
   nextId: number;
+  users?: StoredUser[];
   products: StoredProduct[];
   batches: ProductBatch[];
   invoices: Invoice[];
@@ -46,6 +49,7 @@ export class LocalJsonRepository implements DbRepository {
   private filePath: string;
   private state: LocalDbState = {
     nextId: 1,
+    users: [],
     products: [],
     batches: [],
     invoices: [],
@@ -71,11 +75,38 @@ export class LocalJsonRepository implements DbRepository {
       try {
         const raw = fs.readFileSync(this.filePath, 'utf8');
         this.state = JSON.parse(raw) as LocalDbState;
-        return;
       } catch {
         // Re-initialize if corrupt
       }
     }
+    if (!this.state.users || this.state.users.length === 0) {
+      const { username, password } = getDefaultAdminCredentials();
+      this.state.users = [
+        {
+          id: this.allocId(),
+          username,
+          fullName: 'Chủ cửa hàng',
+          role: 'admin',
+          passwordHash: hashPassword(password),
+        },
+      ];
+    }
+    this.save();
+  }
+
+  async findUserByUsername(username: string): Promise<StoredUser | null> {
+    const q = username.trim().toLowerCase();
+    return (this.state.users || []).find((u) => u.username.toLowerCase() === q) || null;
+  }
+
+  async findUserById(id: number): Promise<StoredUser | null> {
+    return (this.state.users || []).find((u) => u.id === id) || null;
+  }
+
+  async updateUserPassword(id: number, newPasswordHash: string): Promise<void> {
+    const user = (this.state.users || []).find((u) => u.id === id);
+    if (!user) throw new Error('Không tìm thấy tài khoản');
+    user.passwordHash = newPasswordHash;
     this.save();
   }
 
@@ -190,6 +221,42 @@ export class LocalJsonRepository implements DbRepository {
       prod.sellPrice = input.newSellPrice;
     }
     prod.updatedAt = now;
+    this.save();
+    return this.toProduct(prod);
+  }
+
+  async updateBatch(batchId: number, input: UpdateBatchInput): Promise<Product> {
+    const batch = this.state.batches.find((b) => b.id === batchId);
+    if (!batch) throw new Error('Không tìm thấy lô hàng cần sửa');
+    const prod = this.state.products.find((p) => p.id === batch.productId);
+    if (!prod) throw new Error('Không tìm thấy sản phẩm của lô hàng');
+
+    if (input.batchCode !== undefined && input.batchCode.trim()) {
+      batch.batchCode = input.batchCode.trim();
+    }
+    if (input.importDate !== undefined && input.importDate.trim()) {
+      batch.importDate = input.importDate.trim();
+    }
+    if (input.importPrice !== undefined) {
+      if (input.importPrice < 0) throw new Error('Giá nhập không hợp lệ');
+      batch.importPrice = input.importPrice;
+    }
+    if (input.initialQty !== undefined) {
+      if (input.initialQty < 0) throw new Error('Số lượng nhập không hợp lệ');
+      batch.initialQty = Math.floor(input.initialQty);
+    }
+    if (input.remainingQty !== undefined) {
+      if (input.remainingQty < 0) throw new Error('Số lượng còn lại không hợp lệ');
+      batch.remainingQty = Math.floor(input.remainingQty);
+      if (batch.remainingQty > batch.initialQty) {
+        batch.initialQty = batch.remainingQty;
+      }
+    }
+    if (input.note !== undefined) {
+      batch.note = input.note.trim();
+    }
+
+    prod.updatedAt = new Date().toISOString();
     this.save();
     return this.toProduct(prod);
   }

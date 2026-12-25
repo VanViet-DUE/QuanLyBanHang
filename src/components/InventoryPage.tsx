@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import type { Product } from '../../shared/types';
+import type { Product, ProductBatch } from '../../shared/types';
 import { api } from '../lib/api';
 import {
   formatDateVi,
@@ -54,6 +54,10 @@ export function InventoryPage({
   const [createOpen, setCreateOpen] = useState(false);
   const [restockProduct, setRestockProduct] = useState<Product | null>(null);
   const [editProduct, setEditProduct] = useState<Product | null>(null);
+  const [editBatchState, setEditBatchState] = useState<{
+    product: Product;
+    batch: ProductBatch;
+  } | null>(null);
   const [scannerMode, setScannerMode] = useState<'smart_import' | 'fill_create' | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -88,6 +92,16 @@ export function InventoryPage({
     unit: 'Cái',
     sellPrice: '',
     lowStockThreshold: '5',
+  });
+
+  // Edit Batch Form
+  const [editBatchForm, setEditBatchForm] = useState({
+    batchCode: '',
+    importDate: todayISO(),
+    importPrice: '',
+    initialQty: '',
+    remainingQty: '',
+    note: '',
   });
 
   // Handle prefill from POS when scanning an unknown barcode or typing a new product name
@@ -192,6 +206,18 @@ export function InventoryPage({
     setEditProduct(product);
   };
 
+  const openEditBatchModal = (product: Product, batch: ProductBatch) => {
+    setEditBatchForm({
+      batchCode: batch.batchCode,
+      importDate: batch.importDate,
+      importPrice: String(batch.importPrice),
+      initialQty: String(batch.initialQty),
+      remainingQty: String(batch.remainingQty),
+      note: batch.note || '',
+    });
+    setEditBatchState({ product, batch });
+  };
+
   const handleSmartBarcodeDetected = (code: string) => {
     if (scannerMode === 'fill_create') {
       const existing = products.find((p) => p.barcode.toLowerCase() === code.toLowerCase());
@@ -288,6 +314,29 @@ export function InventoryPage({
       onNotify('Đã cập nhật thông tin sản phẩm!', 'success');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Không thể cập nhật sản phẩm', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleEditBatchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editBatchState || saving) return;
+    setSaving(true);
+    try {
+      await api.updateBatch(editBatchState.batch.id, {
+        batchCode: editBatchForm.batchCode.trim(),
+        importDate: editBatchForm.importDate,
+        importPrice: parseCurrencyInput(editBatchForm.importPrice),
+        initialQty: Number(editBatchForm.initialQty) || 0,
+        remainingQty: Number(editBatchForm.remainingQty) || 0,
+        note: editBatchForm.note.trim(),
+      });
+      setEditBatchState(null);
+      await onRefresh();
+      onNotify('Đã cập nhật thông tin lô nhập!', 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không thể cập nhật lô hàng', 'error');
     } finally {
       setSaving(false);
     }
@@ -610,19 +659,30 @@ export function InventoryPage({
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span className="font-bold text-slate-800">{batch.batchCode}</span>
-                                {isOldestActive ? (
-                                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">
-                                    Đang xuất trước (FIFO)
-                                  </span>
-                                ) : isDepleted ? (
-                                  <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-500 text-[10px] font-semibold">
-                                    Đã bán hết lô
-                                  </span>
-                                ) : (
-                                  <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 text-[10px] font-semibold">
-                                    Chờ xuất sau
-                                  </span>
-                                )}
+                                <div className="flex items-center gap-1.5">
+                                  {isOldestActive ? (
+                                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">
+                                      Đang xuất trước (FIFO)
+                                    </span>
+                                  ) : isDepleted ? (
+                                    <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-500 text-[10px] font-semibold">
+                                      Đã bán hết lô
+                                    </span>
+                                  ) : (
+                                    <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 text-[10px] font-semibold">
+                                      Chờ xuất sau
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditBatchModal(product, batch)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-blue-700 text-[11px] font-semibold cursor-pointer"
+                                    title="Sửa lô nhập này"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    Sửa lô
+                                  </button>
+                                </div>
                               </div>
 
                               <div className="mt-2 grid grid-cols-3 gap-2">
@@ -1113,6 +1173,143 @@ export function InventoryPage({
                   className="flex-1 h-12 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm cursor-pointer"
                 >
                   {saving ? 'Đang lưu...' : 'Lưu thay đổi'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Edit Batch */}
+      {editBatchState && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-xs p-0 sm:p-4">
+          <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Sửa thông tin lô nhập</h3>
+                <p className="text-xs text-slate-500 mt-0.5">{editBatchState.product.name}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditBatchState(null)}
+                className="w-9 h-9 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleEditBatchSubmit} className="p-5 space-y-4 overflow-y-auto">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                    Mã lô nhập *
+                  </label>
+                  <input
+                    required
+                    type="text"
+                    value={editBatchForm.batchCode}
+                    onChange={(e) =>
+                      setEditBatchForm({ ...editBatchForm, batchCode: e.target.value })
+                    }
+                    className="w-full h-12 px-3.5 rounded-xl border border-slate-200 text-sm font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                    Ngày nhập *
+                  </label>
+                  <input
+                    required
+                    type="date"
+                    value={editBatchForm.importDate}
+                    onChange={(e) =>
+                      setEditBatchForm({ ...editBatchForm, importDate: e.target.value })
+                    }
+                    className="w-full h-12 px-3 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                  Giá nhập của lô (VNĐ) *
+                </label>
+                <input
+                  required
+                  type="text"
+                  inputMode="numeric"
+                  value={
+                    editBatchForm.importPrice
+                      ? formatNumber(parseCurrencyInput(editBatchForm.importPrice))
+                      : ''
+                  }
+                  onChange={(e) =>
+                    setEditBatchForm({ ...editBatchForm, importPrice: e.target.value })
+                  }
+                  className="w-full h-12 px-3.5 rounded-xl border border-slate-200 text-base font-bold text-blue-700"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                    Số lượng còn lại *
+                  </label>
+                  <input
+                    required
+                    type="number"
+                    min={0}
+                    value={editBatchForm.remainingQty}
+                    onChange={(e) =>
+                      setEditBatchForm({ ...editBatchForm, remainingQty: e.target.value })
+                    }
+                    className="w-full h-12 px-3.5 rounded-xl border border-slate-200 text-base font-bold text-emerald-700"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                    Số lượng nhập ban đầu
+                  </label>
+                  <input
+                    required
+                    type="number"
+                    min={0}
+                    value={editBatchForm.initialQty}
+                    onChange={(e) =>
+                      setEditBatchForm({ ...editBatchForm, initialQty: e.target.value })
+                    }
+                    className="w-full h-12 px-3.5 rounded-xl border border-slate-200 text-base font-semibold"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                  Ghi chú lô hàng
+                </label>
+                <input
+                  type="text"
+                  value={editBatchForm.note}
+                  onChange={(e) => setEditBatchForm({ ...editBatchForm, note: e.target.value })}
+                  placeholder="Ghi chú nguồn nhập, điều chỉnh kiểm kho..."
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+
+              <div className="flex gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditBatchState(null)}
+                  className="h-12 px-5 rounded-2xl border border-slate-200 text-slate-700 font-semibold text-sm cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="flex-1 h-12 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm disabled:opacity-50 cursor-pointer"
+                >
+                  {saving ? 'Đang lưu...' : 'Lưu thông tin lô'}
                 </button>
               </div>
             </form>

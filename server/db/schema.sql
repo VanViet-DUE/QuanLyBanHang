@@ -1,5 +1,14 @@
 -- Schema cơ sở dữ liệu Neon PostgreSQL cho hệ thống Sổ Bán Hàng (Quản lý kho theo Lô FIFO)
 
+CREATE TABLE IF NOT EXISTS users (
+  id SERIAL PRIMARY KEY,
+  username VARCHAR(64) UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  full_name VARCHAR(120) NOT NULL DEFAULT 'Chủ cửa hàng',
+  role VARCHAR(32) NOT NULL DEFAULT 'admin',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS products (
   id SERIAL PRIMARY KEY,
   barcode VARCHAR(64) UNIQUE NOT NULL,

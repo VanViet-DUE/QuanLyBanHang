@@ -2,24 +2,64 @@ import type {
   AddBatchInput,
   AiChatResponse,
   AnalyticsReport,
+  AuthUser,
   CreateInvoiceInput,
   CreateProductInput,
   CreateReturnInput,
   Invoice,
   Product,
   ReportPeriod,
+  UpdateBatchInput,
   UpdateProductInput,
 } from '../../shared/types';
 
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
+const TOKEN_STORAGE_KEY = 'sbh_auth_token';
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  unauthorizedHandler = fn;
+}
+
+export function getAuthToken(): string | null {
+  try {
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string): void {
+  try {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearAuthToken(): void {
+  try {
+    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+async function request<T>(url: string, options?: RequestInit, skipAuth = false): Promise<T> {
+  const token = skipAuth ? null : getAuthToken();
   const res = await fetch(url, {
     headers: {
       'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options?.headers || {}),
     },
     ...options,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !skipAuth) {
+    clearAuthToken();
+    unauthorizedHandler?.();
+  }
   if (!res.ok) {
     throw new Error(data.error || `Lỗi kết nối (${res.status})`);
   }
@@ -27,7 +67,25 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  health: () => request<{ ok: boolean; dbMode: 'neon' | 'local' }>('/api/health'),
+  health: () => request<{ ok: boolean; dbMode: 'neon' | 'local' }>('/api/health', undefined, true),
+
+  login: (username: string, password: string) =>
+    request<{ token: string; user: AuthUser; dbMode: 'neon' | 'local' }>(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      },
+      true,
+    ),
+
+  me: () => request<{ user: AuthUser; dbMode: 'neon' | 'local' }>('/api/auth/me'),
+
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<{ ok: boolean }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
 
   listProducts: (q?: string) => {
     const params = q ? `?q=${encodeURIComponent(q)}` : '';
@@ -59,6 +117,12 @@ export const api = {
   addBatch: (productId: number, input: AddBatchInput) =>
     request<{ product: Product }>(`/api/products/${productId}/batches`, {
       method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateBatch: (batchId: number, input: UpdateBatchInput) =>
+    request<{ product: Product }>(`/api/batches/${batchId}`, {
+      method: 'PUT',
       body: JSON.stringify(input),
     }),
 
