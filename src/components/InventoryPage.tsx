@@ -74,7 +74,10 @@ export function InventoryPage({
     name: '',
     unit: 'Lon',
     sellPrice: '',
-    initialQty: '10',
+    importMode: 'unit' as 'unit' | 'pack',
+    importPackName: 'Thùng',
+    importPackSize: '24',
+    initialQty: '1',
     importPrice: '',
     importDate: todayISO(),
     batchCode: suggestBatchCode(),
@@ -85,9 +88,12 @@ export function InventoryPage({
 
   // Add Batch Form
   const [batchForm, setBatchForm] = useState({
+    importMode: 'unit' as 'unit' | 'pack' | 'custom_pack',
     importUnitConversion: 1,
     importUnitName: '',
-    qty: '10',
+    customPackName: 'Thùng',
+    customPackSize: '24',
+    qty: '1',
     importPrice: '',
     importDate: todayISO(),
     batchCode: suggestBatchCode(),
@@ -124,8 +130,11 @@ export function InventoryPage({
       setNewForm({
         barcode: code,
         name: prefillNewProduct.name?.trim() || '',
-        unit: 'Cái',
+        unit: 'Lon',
         sellPrice: '',
+        importMode: 'unit',
+        importPackName: 'Thùng',
+        importPackSize: '24',
         initialQty: '10',
         importPrice: '',
         importDate: todayISO(),
@@ -133,6 +142,7 @@ export function InventoryPage({
         lowStockThreshold: '5',
         note: '',
       });
+      setNewUnits([]);
       setCreateOpen(true);
       onClearPrefillProduct();
     }
@@ -178,6 +188,9 @@ export function InventoryPage({
       name,
       unit: 'Lon',
       sellPrice: '',
+      importMode: 'unit',
+      importPackName: 'Thùng',
+      importPackSize: '24',
       initialQty: '10',
       importPrice: '',
       importDate: date,
@@ -197,8 +210,11 @@ export function InventoryPage({
   const openRestockModal = (product: Product) => {
     const date = todayISO();
     setBatchForm({
+      importMode: 'unit',
       importUnitConversion: 1,
       importUnitName: product.unit,
+      customPackName: 'Thùng',
+      customPackSize: '24',
       qty: '10',
       importPrice: product.latestImportPrice ? String(product.latestImportPrice) : '',
       importDate: date,
@@ -282,17 +298,29 @@ export function InventoryPage({
     try {
       const finalBarcode =
         newForm.barcode.trim() || generateInternalCode(products.map((p) => p.barcode));
+      const conv =
+        newForm.importMode === 'pack' ? Math.max(1, Math.floor(Number(newForm.importPackSize) || 1)) : 1;
+      const rawQty = Number(newForm.initialQty) || 0;
+      const rawImportPrice = parseCurrencyInput(newForm.importPrice);
+      const baseQty = rawQty * conv;
+      const baseImportPrice = conv > 1 ? Math.round(rawImportPrice / conv) : rawImportPrice;
+      const packName = newForm.importPackName.trim() || 'Thùng';
+
       await api.createProduct({
         barcode: finalBarcode,
         name: newForm.name.trim(),
         unit: newForm.unit.trim() || 'Cái',
         sellPrice: parseCurrencyInput(newForm.sellPrice),
-        initialQty: Number(newForm.initialQty) || 0,
-        importPrice: parseCurrencyInput(newForm.importPrice),
+        initialQty: baseQty,
+        importPrice: baseImportPrice,
         importDate: newForm.importDate || todayISO(),
         batchCode: newForm.batchCode.trim() || suggestBatchCode(newForm.importDate),
         lowStockThreshold: Number(newForm.lowStockThreshold) || 5,
-        note: newForm.note.trim(),
+        note:
+          newForm.note.trim() ||
+          (conv > 1
+            ? `Nhập sỉ ${rawQty} ${packName} × ${conv} ${newForm.unit || 'đv'} (${formatVnd(rawImportPrice)}/${packName})`
+            : ''),
         units: parseUnitsForApi(newUnits),
       });
       setCreateOpen(false);
@@ -310,7 +338,14 @@ export function InventoryPage({
     if (!restockProduct || saving) return;
     setSaving(true);
     try {
-      const conv = Math.max(1, batchForm.importUnitConversion || 1);
+      const conv =
+        batchForm.importMode === 'custom_pack'
+          ? Math.max(1, Math.floor(Number(batchForm.customPackSize) || 1))
+          : Math.max(1, batchForm.importUnitConversion || 1);
+      const unitLabel =
+        batchForm.importMode === 'custom_pack'
+          ? batchForm.customPackName.trim() || 'Thùng'
+          : batchForm.importUnitName || restockProduct.unit;
       const rawQty = Number(batchForm.qty) || 0;
       const rawImportPrice = parseCurrencyInput(batchForm.importPrice);
       const baseQty = rawQty * conv;
@@ -327,7 +362,7 @@ export function InventoryPage({
         note:
           batchForm.note.trim() ||
           (conv > 1
-            ? `Nhập ${rawQty} ${batchForm.importUnitName} (${formatVnd(rawImportPrice)}/${batchForm.importUnitName})`
+            ? `Nhập sỉ ${rawQty} ${unitLabel} × ${conv} ${restockProduct.unit} (${formatVnd(rawImportPrice)}/${unitLabel})`
             : ''),
       });
       const prodName = restockProduct.name;
@@ -866,40 +901,22 @@ export function InventoryPage({
                 </div>
               </div>
 
-              {/* Prices */}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">
-                    Giá nhập (VNĐ) *
-                  </label>
-                  <input
-                    required
-                    type="text"
-                    inputMode="numeric"
-                    value={
-                      newForm.importPrice ? formatNumber(parseCurrencyInput(newForm.importPrice)) : ''
-                    }
-                    onChange={(e) => setNewForm({ ...newForm, importPrice: e.target.value })}
-                    placeholder="0"
-                    className="w-full h-12 px-3.5 rounded-xl border border-slate-200 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">
-                    Giá bán lẻ ({newForm.unit || 'Lon'}) *
-                  </label>
-                  <input
-                    required
-                    type="text"
-                    inputMode="numeric"
-                    value={
-                      newForm.sellPrice ? formatNumber(parseCurrencyInput(newForm.sellPrice)) : ''
-                    }
-                    onChange={(e) => setNewForm({ ...newForm, sellPrice: e.target.value })}
-                    placeholder="0"
-                    className="w-full h-12 px-3.5 rounded-xl border border-slate-200 text-sm font-semibold text-emerald-700 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500"
-                  />
-                </div>
+              {/* Retail Sell Price */}
+              <div>
+                <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                  Giá bán lẻ / 1 {newForm.unit || 'Lon'} (VNĐ) *
+                </label>
+                <input
+                  required
+                  type="text"
+                  inputMode="numeric"
+                  value={
+                    newForm.sellPrice ? formatNumber(parseCurrencyInput(newForm.sellPrice)) : ''
+                  }
+                  onChange={(e) => setNewForm({ ...newForm, sellPrice: e.target.value })}
+                  placeholder="Ví dụ: 12.000"
+                  className="w-full h-12 px-3.5 rounded-xl border border-slate-200 text-base font-bold text-emerald-700 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500"
+                />
               </div>
 
               {/* Extra Selling Units (Lốc / Thùng / Hộp...) */}
@@ -1053,15 +1070,124 @@ export function InventoryPage({
                 )}
               </div>
 
-              {/* Initial Stock & Batch Details */}
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/70 space-y-3">
-                <p className="text-xs font-bold text-slate-600 uppercase tracking-wide">
-                  Thông tin lô nhập ban đầu
-                </p>
+              {/* Initial Stock & Wholesale/Retail Batch Import */}
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-slate-700 uppercase tracking-wide">
+                    Thông tin nhập kho ban đầu
+                  </p>
+                </div>
+
+                {/* Wholesale vs Retail Import Toggle */}
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNewForm((prev) => ({
+                        ...prev,
+                        importMode: 'unit',
+                        initialQty: prev.initialQty === '1' ? '10' : prev.initialQty,
+                      }))
+                    }
+                    className={`h-10 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                      newForm.importMode === 'unit'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    Nhập lẻ ({newForm.unit || 'Lon'})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNewForm((prev) => ({
+                        ...prev,
+                        importMode: 'pack',
+                        initialQty: prev.initialQty === '10' ? '1' : prev.initialQty,
+                      }))
+                    }
+                    className={`h-10 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                      newForm.importMode === 'pack'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    Nhập sỉ theo Thùng / Lốc
+                  </button>
+                </div>
+
+                {newForm.importMode === 'pack' && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        { label: 'Thùng 24', name: 'Thùng', size: '24' },
+                        { label: 'Thùng 30', name: 'Thùng', size: '30' },
+                        { label: 'Thùng 12', name: 'Thùng', size: '12' },
+                        { label: 'Lốc 6', name: 'Lốc', size: '6' },
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() =>
+                            setNewForm((prev) => ({
+                              ...prev,
+                              importPackName: preset.name,
+                              importPackSize: preset.size,
+                            }))
+                          }
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                            newForm.importPackName === preset.name &&
+                            newForm.importPackSize === preset.size
+                              ? 'bg-blue-50 border-blue-400 text-blue-700'
+                              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Đơn vị nhập sỉ
+                        </label>
+                        <input
+                          type="text"
+                          value={newForm.importPackName}
+                          onChange={(e) =>
+                            setNewForm({ ...newForm, importPackName: e.target.value })
+                          }
+                          placeholder="Thùng, Kiện, Lốc..."
+                          className="w-full h-10 px-3 rounded-xl bg-white border border-slate-200 text-sm font-semibold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          1 {newForm.importPackName || 'Thùng'} = mấy {newForm.unit || 'Lon'} *
+                        </label>
+                        <input
+                          required
+                          type="number"
+                          min={2}
+                          value={newForm.importPackSize}
+                          onChange={(e) =>
+                            setNewForm({ ...newForm, importPackSize: e.target.value })
+                          }
+                          className="w-full h-10 px-3 rounded-xl bg-white border border-slate-200 text-sm font-bold text-center"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Số lượng nhập *
+                      Số lượng nhập (
+                      {newForm.importMode === 'pack'
+                        ? newForm.importPackName || 'Thùng'
+                        : newForm.unit || 'Lon'}
+                      ) *
                     </label>
                     <input
                       required
@@ -1074,6 +1200,55 @@ export function InventoryPage({
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Giá nhập / 1{' '}
+                      {newForm.importMode === 'pack'
+                        ? newForm.importPackName || 'Thùng'
+                        : newForm.unit || 'Lon'}{' '}
+                      (VNĐ) *
+                    </label>
+                    <input
+                      required
+                      type="text"
+                      inputMode="numeric"
+                      value={
+                        newForm.importPrice
+                          ? formatNumber(parseCurrencyInput(newForm.importPrice))
+                          : ''
+                      }
+                      onChange={(e) => setNewForm({ ...newForm, importPrice: e.target.value })}
+                      placeholder="0"
+                      className="w-full h-11 px-3 rounded-xl bg-white border border-slate-200 text-sm font-bold text-blue-700"
+                    />
+                  </div>
+                </div>
+
+                {newForm.importMode === 'pack' &&
+                  Number(newForm.importPackSize) > 1 && (
+                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 leading-relaxed">
+                      Hệ thống tự quy đổi vào kho:{' '}
+                      <strong>
+                        {formatNumber(
+                          (Number(newForm.initialQty) || 0) *
+                            Math.max(1, Math.floor(Number(newForm.importPackSize) || 1)),
+                        )}{' '}
+                        {newForm.unit || 'Lon'}
+                      </strong>{' '}
+                      • Giá vốn:{' '}
+                      <strong>
+                        {formatVnd(
+                          Math.round(
+                            parseCurrencyInput(newForm.importPrice) /
+                              Math.max(1, Math.floor(Number(newForm.importPackSize) || 1)),
+                          ),
+                        )}{' '}
+                        / {newForm.unit || 'Lon'}
+                      </strong>
+                    </div>
+                  )}
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
                       Ngày nhập *
                     </label>
                     <input
@@ -1081,11 +1256,9 @@ export function InventoryPage({
                       type="date"
                       value={newForm.importDate}
                       onChange={(e) => setNewForm({ ...newForm, importDate: e.target.value })}
-                      className="w-full h-11 px-3 rounded-xl bg-white border border-slate-200 text-sm"
+                      className="w-full h-10 px-2.5 rounded-xl bg-white border border-slate-200 text-xs"
                     />
                   </div>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">
                       Mã lô nhập
@@ -1094,12 +1267,12 @@ export function InventoryPage({
                       type="text"
                       value={newForm.batchCode}
                       onChange={(e) => setNewForm({ ...newForm, batchCode: e.target.value })}
-                      className="w-full h-11 px-3 rounded-xl bg-white border border-slate-200 text-sm"
+                      className="w-full h-10 px-2.5 rounded-xl bg-white border border-slate-200 text-xs"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Cảnh báo khi tồn ≤
+                      Báo hết ≤ ({newForm.unit || 'Lon'})
                     </label>
                     <input
                       type="number"
@@ -1108,7 +1281,7 @@ export function InventoryPage({
                       onChange={(e) =>
                         setNewForm({ ...newForm, lowStockThreshold: e.target.value })
                       }
-                      className="w-full h-11 px-3 rounded-xl bg-white border border-slate-200 text-sm"
+                      className="w-full h-10 px-2.5 rounded-xl bg-white border border-slate-200 text-xs"
                     />
                   </div>
                 </div>
@@ -1161,113 +1334,188 @@ export function InventoryPage({
                 Lô mới sẽ được lưu riêng giá nhập, khi bán tự trừ lô cũ trước (FIFO).
               </div>
 
-              {/* Unit Selector when Restocking Multi-Unit Product */}
-              {restockProduct.units && restockProduct.units.length > 0 && (
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-600 uppercase">
-                    Nhập hàng theo đơn vị
-                  </label>
-                  <div className="flex flex-wrap gap-1.5">
+              {/* Unit Selector when Restocking (Always supports wholesale Thùng/Lốc conversion) */}
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-slate-600 uppercase">
+                  Nhập hàng theo đơn vị
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBatchForm((prev) => ({
+                        ...prev,
+                        importMode: 'unit',
+                        importUnitConversion: 1,
+                        importUnitName: restockProduct.unit,
+                        importPrice: restockProduct.latestImportPrice
+                          ? String(restockProduct.latestImportPrice)
+                          : prev.importPrice,
+                      }))
+                    }
+                    className={`px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                      batchForm.importMode === 'unit'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {restockProduct.unit} (lẻ)
+                  </button>
+                  {(restockProduct.units || []).map((u) => (
                     <button
+                      key={u.id}
                       type="button"
                       onClick={() =>
                         setBatchForm((prev) => ({
                           ...prev,
-                          importUnitConversion: 1,
-                          importUnitName: restockProduct.unit,
+                          importMode: 'pack',
+                          importUnitConversion: u.conversionQty,
+                          importUnitName: u.unitName,
+                          qty: prev.qty === '10' ? '1' : prev.qty,
                           importPrice: restockProduct.latestImportPrice
-                            ? String(restockProduct.latestImportPrice)
+                            ? String(restockProduct.latestImportPrice * u.conversionQty)
                             : prev.importPrice,
                         }))
                       }
                       className={`px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
-                        batchForm.importUnitConversion === 1
+                        batchForm.importMode === 'pack' &&
+                        batchForm.importUnitConversion === u.conversionQty &&
+                        batchForm.importUnitName === u.unitName
                           ? 'bg-blue-600 text-white border-blue-600'
                           : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                       }`}
                     >
-                      {restockProduct.unit} (lẻ)
+                      {u.unitName} ({u.conversionQty} {restockProduct.unit})
                     </button>
-                    {restockProduct.units.map((u) => (
-                      <button
-                        key={u.id}
-                        type="button"
-                        onClick={() =>
-                          setBatchForm((prev) => ({
-                            ...prev,
-                            importUnitConversion: u.conversionQty,
-                            importUnitName: u.unitName,
-                            importPrice: restockProduct.latestImportPrice
-                              ? String(restockProduct.latestImportPrice * u.conversionQty)
-                              : prev.importPrice,
-                          }))
-                        }
-                        className={`px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
-                          batchForm.importUnitConversion === u.conversionQty &&
-                          batchForm.importUnitName === u.unitName
-                            ? 'bg-blue-600 text-white border-blue-600'
-                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                        }`}
-                      >
-                        {u.unitName} ({u.conversionQty} {restockProduct.unit})
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">
-                    Số lượng ({batchForm.importUnitName || restockProduct.unit}) *
-                  </label>
-                  <input
-                    required
-                    type="number"
-                    min={1}
-                    value={batchForm.qty}
-                    onChange={(e) => setBatchForm({ ...batchForm, qty: e.target.value })}
-                    className="w-full h-12 px-3.5 rounded-xl border border-slate-200 text-base font-bold focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">
-                    Giá nhập / {batchForm.importUnitName || restockProduct.unit} *
-                  </label>
-                  <input
-                    required
-                    type="text"
-                    inputMode="numeric"
-                    value={
-                      batchForm.importPrice
-                        ? formatNumber(parseCurrencyInput(batchForm.importPrice))
-                        : ''
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBatchForm((prev) => ({
+                        ...prev,
+                        importMode: 'custom_pack',
+                        qty: prev.qty === '10' ? '1' : prev.qty,
+                        importPrice: restockProduct.latestImportPrice
+                          ? String(
+                              restockProduct.latestImportPrice *
+                                Math.max(1, Number(prev.customPackSize) || 24),
+                            )
+                          : prev.importPrice,
+                      }))
                     }
-                    onChange={(e) => setBatchForm({ ...batchForm, importPrice: e.target.value })}
-                    placeholder="0"
-                    className="w-full h-12 px-3.5 rounded-xl border border-slate-200 text-base font-bold text-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500"
-                  />
+                    className={`px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                      batchForm.importMode === 'custom_pack'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    Nhập sỉ (Thùng / Kiện)
+                  </button>
                 </div>
+
+                {batchForm.importMode === 'custom_pack' && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Tên quy cách nhập
+                      </label>
+                      <input
+                        type="text"
+                        value={batchForm.customPackName}
+                        onChange={(e) =>
+                          setBatchForm({ ...batchForm, customPackName: e.target.value })
+                        }
+                        placeholder="Thùng, Kiện..."
+                        className="w-full h-10 px-3 rounded-lg bg-white border border-slate-200 text-xs font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        1 {batchForm.customPackName || 'Thùng'} = mấy {restockProduct.unit} *
+                      </label>
+                      <input
+                        required
+                        type="number"
+                        min={2}
+                        value={batchForm.customPackSize}
+                        onChange={(e) =>
+                          setBatchForm({ ...batchForm, customPackSize: e.target.value })
+                        }
+                        className="w-full h-10 px-3 rounded-lg bg-white border border-slate-200 text-xs font-bold text-center"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
-              {batchForm.importUnitConversion > 1 && (
-                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-medium">
-                  Quy đổi tự động vào kho:{' '}
-                  <strong>
-                    {formatNumber((Number(batchForm.qty) || 0) * batchForm.importUnitConversion)}{' '}
-                    {restockProduct.unit}
-                  </strong>{' '}
-                  • Giá vốn:{' '}
-                  <strong>
-                    {formatVnd(
-                      Math.round(
-                        parseCurrencyInput(batchForm.importPrice) / batchForm.importUnitConversion,
-                      ),
-                    )}{' '}
-                    / {restockProduct.unit}
-                  </strong>
-                </div>
-              )}
+              {(() => {
+                const activeConv =
+                  batchForm.importMode === 'custom_pack'
+                    ? Math.max(1, Math.floor(Number(batchForm.customPackSize) || 1))
+                    : batchForm.importMode === 'pack'
+                      ? Math.max(1, batchForm.importUnitConversion)
+                      : 1;
+                const activeUnitName =
+                  batchForm.importMode === 'custom_pack'
+                    ? batchForm.customPackName || 'Thùng'
+                    : batchForm.importUnitName || restockProduct.unit;
+                return (
+                  <>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                          Số lượng ({activeUnitName}) *
+                        </label>
+                        <input
+                          required
+                          type="number"
+                          min={1}
+                          value={batchForm.qty}
+                          onChange={(e) => setBatchForm({ ...batchForm, qty: e.target.value })}
+                          className="w-full h-12 px-3.5 rounded-xl border border-slate-200 text-base font-bold focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                          Giá nhập / 1 {activeUnitName} *
+                        </label>
+                        <input
+                          required
+                          type="text"
+                          inputMode="numeric"
+                          value={
+                            batchForm.importPrice
+                              ? formatNumber(parseCurrencyInput(batchForm.importPrice))
+                              : ''
+                          }
+                          onChange={(e) =>
+                            setBatchForm({ ...batchForm, importPrice: e.target.value })
+                          }
+                          placeholder="0"
+                          className="w-full h-12 px-3.5 rounded-xl border border-slate-200 text-base font-bold text-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500"
+                        />
+                      </div>
+                    </div>
+
+                    {activeConv > 1 && (
+                      <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-medium">
+                        Quy đổi tự động vào kho:{' '}
+                        <strong>
+                          {formatNumber((Number(batchForm.qty) || 0) * activeConv)}{' '}
+                          {restockProduct.unit}
+                        </strong>{' '}
+                        • Giá vốn:{' '}
+                        <strong>
+                          {formatVnd(
+                            Math.round(parseCurrencyInput(batchForm.importPrice) / activeConv),
+                          )}{' '}
+                          / {restockProduct.unit}
+                        </strong>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
