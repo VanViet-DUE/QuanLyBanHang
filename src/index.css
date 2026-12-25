@@ -22,10 +22,10 @@
 @keyframes scanline {
   0%,
   100% {
-    transform: translateY(0%);
+    top: 8%;
   }
   50% {
-    transform: translateY(100%);
+    top: 90%;
   }
 }
 
@@ -34,10 +34,11 @@
 }
 
 /* Override html5-qrcode default styling for clean minimal framing */
-#html5-qr-reader {
+.barcode-reader-box {
   border: none !important;
 }
-#html5-qr-reader video {
+.barcode-reader-box video {
+  width: 100% !important;
   border-radius: 1rem !important;
   object-fit: cover !important;
 }
