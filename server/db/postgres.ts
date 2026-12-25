@@ -42,15 +42,42 @@ export class PostgresRepository implements DbRepository {
   constructor(connectionString: string) {
     const isLocal =
       connectionString.includes('localhost') || connectionString.includes('127.0.0.1');
+
+    // Clean optional params that can cause issues with node-postgres on serverless Linux
+    let cleanedUrl = connectionString;
+    try {
+      const u = new URL(connectionString);
+      u.searchParams.delete('channel_binding');
+      if (!isLocal && u.searchParams.get('sslmode') === 'require') {
+        u.searchParams.set('uselibpqcompat', 'true');
+      }
+      cleanedUrl = u.toString();
+    } catch {
+      // Keep original string if URL parsing fails
+    }
+
     this.pool = new Pool({
-      connectionString,
+      connectionString: cleanedUrl,
       ssl: isLocal ? false : { rejectUnauthorized: false },
-      max: 10,
-      idleTimeoutMillis: 30000,
+      max: process.env.VERCEL ? 3 : 10,
+      idleTimeoutMillis: 15000,
+      connectionTimeoutMillis: 10000,
     });
   }
 
   async init(): Promise<void> {
+    // Fast-path check on serverless cold starts: skip DDL if tables already exist
+    try {
+      const check = await this.pool.query(
+        `SELECT to_regclass('public.products') AS p, to_regclass('public.return_items') AS r`,
+      );
+      if (check.rows[0]?.p && check.rows[0]?.r) {
+        return;
+      }
+    } catch {
+      // Proceed to full table initialization
+    }
+
     await this.pool.query(`
       CREATE TABLE IF NOT EXISTS products (
         id SERIAL PRIMARY KEY,

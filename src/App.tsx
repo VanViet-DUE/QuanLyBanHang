@@ -36,6 +36,7 @@ export default function App() {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [dbMode, setDbMode] = useState<'neon' | 'local'>('local');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [prefillNewProduct, setPrefillNewProduct] = useState<{
     barcode?: string;
@@ -54,13 +55,16 @@ export default function App() {
 
   const refreshAll = useCallback(async () => {
     try {
+      setLoadError(null);
       const [prodRes, invRes] = await Promise.all([api.listProducts(), api.listInvoices()]);
       setProducts(prodRes.products);
       setDbMode(prodRes.dbMode);
       setInvoices(invRes.invoices);
       setRefreshKey((k) => k + 1);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Không thể tải dữ liệu từ máy chủ', 'error');
+      const msg = err instanceof Error ? err.message : 'Không thể tải dữ liệu từ máy chủ';
+      setLoadError(msg);
+      notify(msg, 'error');
     } finally {
       setLoading(false);
     }
@@ -166,6 +170,24 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="flex-1 min-w-0 p-3.5 sm:p-5 lg:p-6 max-w-[1440px] w-full mx-auto">
+        {loadError && (
+          <div className="mb-4 p-4 rounded-2xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-sm text-rose-800">
+              <p className="font-bold">Lỗi kết nối cơ sở dữ liệu</p>
+              <p className="text-xs mt-0.5 leading-relaxed">{loadError}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                refreshAll();
+              }}
+              className="px-4 h-10 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shrink-0 cursor-pointer"
+            >
+              Thử kết nối lại
+            </button>
+          </div>
+        )}
         {loading ? (
           <div className="h-[60vh] flex flex-col items-center justify-center gap-3">
             <div className="w-9 h-9 border-3 border-emerald-600 border-t-transparent rounded-full animate-spin" />

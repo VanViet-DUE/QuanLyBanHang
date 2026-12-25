@@ -28,7 +28,14 @@
    ```
 3. Khởi chạy ứng dụng — hệ thống sẽ **tự động tạo toàn bộ bảng dữ liệu trên Neon** ở lần chạy đầu tiên (nếu chưa điền `DATABASE_URL`, ứng dụng sẽ chạy chế độ dữ liệu nội bộ để dùng thử ngay).
 
-## Chạy ứng dụng
+## Deploy lên Vercel (HTTPS để mở camera điện thoại trực tiếp)
+1. Import kho GitHub vào [Vercel](https://vercel.com).
+2. Vào **Settings → Environment Variables** → thêm biến:
+   - Key: `DATABASE_URL`
+   - Value: chuỗi kết nối Neon (`postgresql://...`)
+3. Bấm **Deploy** (hoặc **Redeploy** sau khi thêm biến môi trường).
+
+## Chạy ứng dụng trên máy tính
 ```bash
 npm install
 npm run dev
